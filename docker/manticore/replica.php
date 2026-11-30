@@ -96,10 +96,17 @@ function runAlter($needAlter)
  */
 function refreshClusterNodes(ManticoreStreamsJson $manticoreJson, Resources $resources, $port, $pipeline): void
 {
-    if ($manticoreJson->getClusterNodes() === []) {
-        $manticoreJson->checkNodesAvailability($resources, $port, $pipeline, 5);
-    } else {
-        $manticoreJson->filterClusterNodesByAvailability($port, $pipeline, 5);
+    // Unlike helm, Manticore stores node IPs here, and after a restart most of them are dead:
+    // without a short timeout each dead IP costs 60 s (default_socket_timeout) per attempt
+    $socketTimeout = ini_set('default_socket_timeout', '3');
+    try {
+        if ($manticoreJson->getClusterNodes() === []) {
+            $manticoreJson->checkNodesAvailability($resources, $port, $pipeline, 2);
+        } else {
+            $manticoreJson->filterClusterNodesByAvailability($port, $pipeline, 2);
+        }
+    } finally {
+        ini_set('default_socket_timeout', $socketTimeout);
     }
 }
 
