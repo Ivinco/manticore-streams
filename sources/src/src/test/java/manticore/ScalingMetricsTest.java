@@ -71,6 +71,7 @@ class ScalingMetricsTest {
         assertEquals(10, scalingMetrics.maxThreads, "Max threads should be set");
         assertEquals(20, scalingMetrics.batchSize, "Batch size should be set");
         assertEquals(1.5f, scalingMetrics.lastQueryProcessingTime, "Last query processing time should be set");
+        assertNotNull(scalingMetrics.workerName, "Worker name should never be null");
     }
 
     @Test
