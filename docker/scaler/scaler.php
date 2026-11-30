@@ -2,7 +2,8 @@
 
 class Scaler
 {
-    const SCALE_DELAY = 300;
+    /* Default seconds between two replica changes; SCALE_DELAY env overrides it */
+    const SCALE_DELAY = 900;
 
     private $lag;
     private $lastQueryProcessingTime = null;
@@ -248,11 +249,18 @@ class Scaler
             || (int)($status['updatedReplicas'] ?? 0) < $this->threads;
     }
 
+    private function scaleDelay(): int
+    {
+        $delay = getenv('SCALE_DELAY');
+
+        return is_numeric($delay) && (int)$delay > 0 ? (int)$delay : self::SCALE_DELAY;
+    }
+
     private function setNextScaling()
     {
         file_put_contents(
             DIRECTORY_SEPARATOR.'tmp'.DIRECTORY_SEPARATOR.$this->label.'.dat',
-            time() + self::SCALE_DELAY
+            time() + $this->scaleDelay()
         );
     }
 

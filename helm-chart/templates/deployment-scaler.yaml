@@ -43,6 +43,8 @@ spec:
           value: "{{ .Values.worker.maxQueryProcessingTime }}"
         - name: RELEASE_NAME
           value: {{ .Release.Name }}
+        - name: SCALE_DELAY
+          value: "{{ .Values.scaler.scaleDelay }}"
         readinessProbe:
           {{- if .Values.scaler.readinessProbe.enabled }}
           {{- include "manticore-streams.render" (dict "value" (omit .Values.scaler.readinessProbe "enabled") "context" $) | nindent 8 }}
