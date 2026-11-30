@@ -88,6 +88,90 @@ function runAlter($needAlter)
     }
 }
 
+/**
+ * Other pods whose manticore is up and has our cluster: ['reachable' => [...], 'primary' => [...]].
+ */
+function getClusterPeers(Resources $resources, $hostname, $hostAppend, $port, $pipeline): array
+{
+    $peers = ['reachable' => [], 'primary' => []];
+    foreach ($resources->getPodsHostnames() as $node) {
+        if ($node === $hostname) {
+            continue;
+        }
+        try {
+            $connection = new ManticoreStreamsConnector($node.$hostAppend, $port, $pipeline, 3);
+            if ( ! $connection->checkClusterName()) {
+                continue;
+            }
+            $peers['reachable'][] = $node;
+            if ($connection->isClusterPrimary()) {
+                $peers['primary'][] = $node;
+            }
+        } catch (RuntimeException $exception) {
+            Analog::log("Peer $node is not available: ".$exception->getMessage());
+        }
+    }
+
+    return $peers;
+}
+
+/**
+ * Waits until the local node is in the primary component of our cluster.
+ * "Has cluster" in manticore.json is not enough: after all pods are replaced the stored node
+ * list has only dead IPs and searchd starts with the cluster in recovery-required / closed
+ * state ("no clusters to start"), see manticoresoftware/streams#20.
+ */
+function waitForPrimary($port, $pipeline, $seconds): bool
+{
+    for ($i = 0; $i < $seconds; $i++) {
+        $connection = new ManticoreStreamsConnector('localhost', $port, $pipeline, -1);
+        if ($connection->checkClusterName() && $connection->isClusterPrimary()) {
+            return true;
+        }
+        sleep(1);
+    }
+
+    return false;
+}
+
+/**
+ * Replica 0 with no peer up to join: drop the dead cluster and create it again from the
+ * local tables. The data stays; other replicas then join this node.
+ */
+function bootstrapCluster($port, $pipeline): bool
+{
+    $connection = new ManticoreStreamsConnector('localhost', $port, $pipeline, -1);
+    if ( ! $connection->deleteCluster()) {
+        Analog::log("Can't delete cluster: ".$connection->getConnectionError());
+
+        return false;
+    }
+
+    $connection = new ManticoreStreamsConnector('localhost', $port, $pipeline, -1);
+
+    return $connection->createCluster()
+        && $connection->addTableToCluster('pq')
+        && $connection->addTableToCluster('tests');
+}
+
+/**
+ * Non-zero replica that has the cluster in manticore.json but is not in the primary component:
+ * leave the dead cluster and join the one on $zeroNode.
+ */
+function rejoinCluster($zeroNode, $port, $pipeline): bool
+{
+    $connection = new ManticoreStreamsConnector('localhost', $port, $pipeline, -1);
+    if ( ! $connection->deleteCluster()) {
+        Analog::log("Can't delete cluster: ".$connection->getConnectionError());
+
+        return false;
+    }
+
+    $connection = new ManticoreStreamsConnector('localhost', $port, $pipeline, -1);
+
+    return $connection->joinCluster($zeroNode);
+}
+
 
 if ( ! empty($telegramChatId) && ! empty($telegramToken)) {
     $notification = new Telegram($telegramChatId, $telegramToken);
@@ -107,6 +191,8 @@ Analog::log("Replica: $replica");
 if ($replica === 0) {
     if ($manticoreJson->hasCluster()) {
         Analog::log("Has cluster");
+        $peers = getClusterPeers($resources, $hostname, $hostAppend, $port, $pipeline);
+        Analog::log("Cluster peers: ".json_encode($peers));
         $manticoreJson->checkNodesAvailability($resources, $port, $pipeline, 5);
         Analog::log("Checked nodes availability ".json_encode($manticoreJson->getConf()));
         $manticoreJson->startManticore();
@@ -115,9 +201,35 @@ if ($replica === 0) {
         $manticoreConnection->setMaxAttempts(60);
         $manticoreConnection->setFields($fields);
 
-        if ($manticoreConnection->connectAndCreate()) {
+        $created = $manticoreConnection->connectAndCreate();
+        if ($created && waitForPrimary($port, $pipeline, 20)) {
             runAlter($needAlter);
             Analog::log("Replication connection success");
+            exit(0);
+        }
+
+        if ($peers['reachable'] === []) {
+            // Every other pod is gone (e.g. all pods were replaced), so nobody can be a donor:
+            // this node's data is the cluster now.
+            Analog::log("Cluster is not primary and no peer is up: bootstrap it from local data");
+            if (bootstrapCluster($port, $pipeline) && waitForPrimary($port, $pipeline, 20)) {
+                $notification->sendMessage('Zero node ('.$hostname.') re-created cluster '.$clusterName
+                    .' from local data: no peer was up after restart');
+                runAlter($needAlter);
+                Analog::log("Replication connection success");
+                exit(0);
+            }
+        } elseif ($peers['primary'] !== []) {
+            Analog::log("Cluster is not primary here but primary at ".$peers['primary'][0].", rejoin");
+            if (rejoinCluster($peers['primary'][0].$hostAppend, $port, $pipeline) && waitForPrimary($port, $pipeline, 20)) {
+                runAlter($needAlter);
+                Analog::log("Replication connection success");
+                exit(0);
+            }
+        } else {
+            // Peers are up but nobody is primary: leave it to quorum.php (pc.bootstrap on this node).
+            Analog::log("Cluster is not primary on any node, quorum_recover will restore it");
+            runAlter($needAlter);
             exit(0);
         }
 
@@ -203,9 +315,24 @@ if ($replica === 0) {
         $manticoreConnection->setMaxAttempts(60);
 
         if ($manticoreConnection->checkClusterName()) {
-            runAlter($needAlter);
-            Analog::log("Replication connection success");
-            exit(0);
+            if (waitForPrimary($port, $pipeline, 20)) {
+                runAlter($needAlter);
+                Analog::log("Replication connection success");
+                exit(0);
+            }
+
+            $zeroNodeConnection = new ManticoreStreamsConnector($zeroReplicaName.$hostAppend, $port, $pipeline, -1);
+            if ($zeroNodeConnection->isClusterPrimary()) {
+                Analog::log("Cluster is not primary here but primary at $zeroReplicaName, rejoin");
+                if (rejoinCluster($zeroReplicaName.$hostAppend, $port, $pipeline) && waitForPrimary($port, $pipeline, 20)) {
+                    runAlter($needAlter);
+                    Analog::log("Replication connection success");
+                    exit(0);
+                }
+            }
+
+            $notification->sendMessage('Error #10 in node ('.$hostname.'). Cluster is not primary: '
+                .$manticoreConnection->getConnectionError());
         } else {
             $zeroNodeConnection = new ManticoreStreamsConnector($zeroReplicaName.$hostAppend, $port, $pipeline, -1);
 
