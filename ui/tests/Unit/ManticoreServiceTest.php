@@ -249,8 +249,111 @@ class ManticoreServiceTest extends TestCase
                 'search query @merged -https://mail.google.com/',
                 'search query  -(@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 '.
                 '1d5920f4b44b27a802bd77c4f0536f5a be5cab0695415d9363d18ad1345c73eb)',
-            ]
+            ],
+            [
+                // a url field name inside the leading parentheses is plain
+                // text, not a "@(field) query" list: mixed case used to crash
+                // with "Undefined array key 0"...
+                '(("John UnMerged" | "x") | "y") @merged -x.com',
+                '(("john unmerged" | "x") | "y")  -(@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 '.
+                '9a4323a3426983ab24744f3fdbd15200)',
+            ],
+            [
+                // ...and lowercase got rewritten into a bogus "_host_path" hash
+                '(("John unmerged" | "x") | "y") @merged -x.com',
+                '(("john unmerged" | "x") | "y")  -(@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 '.
+                '9a4323a3426983ab24744f3fdbd15200)',
+            ],
+            [
+                '@merged x.com @merged2 y.com',
+                '@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 9a4323a3426983ab24744f3fdbd15200 '.
+                '@merged2_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 cf230d26eef5eb9d2bb6da203b5c4177',
+            ],
+            [
+                '@merged2 y.org @merged a.com',
+                '@merged2_host_path 5a445d710ae24cd276062b0c84850838 e6b630b4d3f8acbcaa82d2d05c080370 '.
+                '@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 b3655bd7aad56513fcdacbd4254ed6b7',
+            ],
+            [
+                'xmerged @merged prefix.com',
+                'xmerged @merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 e5fd7266581d2ff95c72cb57c7cc6fef',
+            ],
+            [
+                'x @merged example.org',
+                'x @merged_host_path 5a445d710ae24cd276062b0c84850838 1bdf72e04d6b50c82a48c7e4dd38cc69',
+            ],
+            [
+                '@MERGED case.com',
+                '@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 794e843833fa043e09fb96d0cd477617',
+            ],
+            [
+                '@(MERGED, MeRgEd2) case-list.com',
+                '@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 946709c7c9144429f2cfd8bdd5ea31c6 '.
+                '@merged2_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 946709c7c9144429f2cfd8bdd5ea31c6',
+            ],
+            [
+                "@merged\tb.com",
+                '@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 79a290670239a8b19fb119b375f5dfa3',
+            ],
         ];
+    }
+
+    public function testRebuildPreservesNonUrlFieldWithSharedPrefix(): void
+    {
+        // Test the rewrite independently of whether this field exists in the test PQ schema.
+        self::assertSame(
+            '@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 9a4323a3426983ab24744f3fdbd15200 '.
+            '@merged_extra ordinary',
+            $this->manticoreService->rebuildUrlQueryFromOriginal('@merged x.com @merged_extra ordinary')
+        );
+    }
+
+    public function testRebuildDoesNotTreatFieldListSubstringAsUrlField(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('No URL field was rewritten');
+        $this->manticoreService->rebuildUrlQueryFromOriginal('@(merged_extra) ordinary');
+    }
+
+    public function testUrlUpdate(): void
+    {
+        $rule = new Rule();
+        $rule->setQuery('url update seed');
+        $insert = $this->manticoreService->addRule($rule, false, false);
+        self::assertEquals('Rule added', $insert['message']);
+        $id = $this->manticoreService->getlastInsertId();
+
+        $rule = new Rule();
+        $query = '(("update UnMerged" | "x") | "y") @merged -y.com';
+        $rule->setQuery($query);
+        $update = $this->manticoreService->update($rule, $id);
+        self::assertEquals('Rules updated', $update['message']);
+
+        $stored = $this->manticoreService->searchRuleExtended(1, 0, 0, 'desc', $id)['data'][0];
+        self::assertSame(
+            '(("update unmerged" | "x") | "y")  -(@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 '.
+            'cf230d26eef5eb9d2bb6da203b5c4177)',
+            trim($stored->getQuery())
+        );
+        self::assertSame(strtolower($query), $stored->getTags()->getOriginalQuery());
+    }
+
+    public function testUpdateUrlRuleToPlainQuery(): void
+    {
+        $rule = new Rule();
+        $rule->setQuery('@merged example.com');
+        $insert = $this->manticoreService->addRule($rule, false, false);
+        self::assertEquals('Rule added', $insert['message']);
+        $id = $this->manticoreService->getlastInsertId();
+
+        $rule = new Rule();
+        $rule->setQuery('plain replacement');
+        $update = $this->manticoreService->update($rule, $id);
+        self::assertEquals('Rules updated', $update['message']);
+
+        $stored = $this->manticoreService->searchRuleExtended(1, 0, 0, 'desc', $id)['data'][0];
+        self::assertSame('plain replacement', trim($stored->getQuery()));
+        self::assertSame('', $stored->getTags()->getOriginalQuery());
     }
 
 
