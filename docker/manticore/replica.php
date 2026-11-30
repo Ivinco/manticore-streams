@@ -91,17 +91,27 @@ function runAlter($needAlter)
 
 const GRASTATE = '/var/lib/manticore/grastate.dat';
 
+/** Exposes setting the stored cluster node list, including to an empty list */
+class StreamsClusterJson extends ManticoreStreamsJson
+{
+    public function setNodes(array $nodes): void
+    {
+        $this->replaceNodesList($nodes);
+    }
+}
+
 /**
  * Like manticoresearch-helm, the cluster nodes are checked with a real connection before searchd
  * starts, so a running peer is found even if its pod is NotReady (manticoresoftware/streams#20).
- * Unlike helm, Manticore stores node IPs here and they change on every pod restart, so the
- * candidates are the stored nodes plus every pod of the statefulset by DNS name (the pipeline
- * service publishes not-ready addresses). Live peers become the node list and searchd joins them.
- * With no live peer, replica 0 starts the cluster from its local data: Galera only does that with
- * safe_to_bootstrap: 1, which is what an operator would set by hand after a full stop.
+ * A live peer can only be another pod of this statefulset, so the candidates are those pods by DNS
+ * name (the pipeline service publishes not-ready addresses); the IPs stored in manticore.json are
+ * not probed: they change on every pod restart and probing dead IPs outlasts the startup probe.
+ * Live peers become the node list and searchd joins them. With no live peer, replica 0 starts the
+ * cluster from its local data: Galera only does that with safe_to_bootstrap: 1, which is what an
+ * operator would set by hand after a full stop.
  */
 function refreshClusterNodes(
-    ManticoreStreamsJson $manticoreJson,
+    StreamsClusterJson $manticoreJson,
     ApiClient $api,
     array $labels,
     string $hostname,
@@ -111,33 +121,29 @@ function refreshClusterNodes(
     bool $isZeroReplica,
     $notification
 ): void {
-    // A dead IP would otherwise cost default_socket_timeout (60 s) per connection attempt
-    $socketTimeout = ini_set('default_socket_timeout', '3');
-    try {
-        $candidates = [];
-        foreach ($manticoreJson->getClusterNodes() as $node) {
-            $host = explode(':', trim($node))[0];
-            if ($host !== '') {
-                $candidates[$host] = true;
-            }
-        }
-        if ( ! (defined('DEV') && DEV === true)) {
-            try {
-                foreach ($api->getManticorePods($labels)['items'] ?? [] as $pod) {
-                    $name = $pod['metadata']['name'] ?? '';
-                    if ($name !== '' && $name !== $hostname) {
-                        $candidates[$name.$hostAppend] = true;
-                    }
+    $pods = [];
+    if ( ! (defined('DEV') && DEV === true)) {
+        try {
+            foreach ($api->getManticorePods($labels)['items'] ?? [] as $pod) {
+                $name = $pod['metadata']['name'] ?? '';
+                if ($name !== '' && $name !== $hostname) {
+                    $pods[] = $name.$hostAppend;
                 }
-            } catch (Throwable $exception) {
-                Analog::log("Can't list pods: ".$exception->getMessage());
             }
-        }
+        } catch (Throwable $exception) {
+            Analog::log("Can't list pods: ".$exception->getMessage());
 
+            return;
+        }
+    }
+
+    // A peer that runs searchd answers at once; keep a dead one from costing 60 s per attempt
+    $socketTimeout = ini_set('default_socket_timeout', '2');
+    try {
         $alive = [];
-        foreach (array_keys($candidates) as $host) {
+        foreach ($pods as $host) {
             try {
-                $connection = new ManticoreStreamsConnector($host, $port, $pipeline, 2);
+                $connection = new ManticoreStreamsConnector($host, $port, $pipeline, 1);
                 if ($connection->checkClusterName()) {
                     $alive[] = $host.':9312';
                 }
@@ -145,21 +151,13 @@ function refreshClusterNodes(
                 Analog::log("Node $host is not available");
             }
         }
-        Analog::log("Live cluster nodes: ".json_encode($alive));
-
-        if ($alive !== []) {
-            $manticoreJson->updateNodesList($alive);
-
-            return;
-        }
-
-        // No live peer: drop the dead nodes (all stored ones failed above)
-        $manticoreJson->filterClusterNodesByAvailability($port, $pipeline, 1);
     } finally {
         ini_set('default_socket_timeout', $socketTimeout);
     }
+    Analog::log("Live cluster nodes: ".json_encode($alive));
+    $manticoreJson->setNodes($alive);
 
-    if ($isZeroReplica && is_writable(GRASTATE)) {
+    if ($alive === [] && $isZeroReplica && is_writable(GRASTATE)) {
         $grastate = (string)file_get_contents(GRASTATE);
         if (preg_match('/^safe_to_bootstrap:\s*0\s*$/m', $grastate)) {
             file_put_contents(GRASTATE, preg_replace('/^safe_to_bootstrap:\s*0\s*$/m', 'safe_to_bootstrap: 1', $grastate));
@@ -178,7 +176,7 @@ if ( ! empty($telegramChatId) && ! empty($telegramToken)) {
 
 $api           = new ApiClient();
 $resources     = new Resources($api, $labels, $notification);
-$manticoreJson = new ManticoreStreamsJson($clusterName, $notification);
+$manticoreJson = new StreamsClusterJson($clusterName, $notification);
 
 
 $replica  = $resources->getCurrentReplica();
