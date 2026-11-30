@@ -8,7 +8,10 @@ if [ ! -f /tmp/replica.ready ]; then
   exit 1
 fi
 
-CLUSTER_STATUS=$(/usr/bin/mysql -h0 -P$MANTICORE_PORT -N -e "show status like 'cluster_${PIPELINE}_cluster_status'" | awk '{print $2}')
+# my.cnf in the image forces table output (borders) even without a tty: strip "|" before matching
+KEY="cluster_${PIPELINE}_cluster_status"
+CLUSTER_STATUS=$(/usr/bin/mysql -h0 -P$MANTICORE_PORT -N -e "show status like '${KEY}'" \
+  | awk -v k="$KEY" '{gsub(/[|\t]/, " ")} $1 == k {print $2}')
 if [[ $CLUSTER_STATUS != "primary" ]]; then
   echo "Cluster status is '$CLUSTER_STATUS', not primary"
   exit 1
