@@ -18,11 +18,15 @@ public class ScalingMetrics {
     protected final Long measureTime;
     protected Integer minThreads = 0;
     protected Integer maxThreads = 0;
+    protected final String workerName;
 
     public ScalingMetrics(WorkerConfig config) {
         this.measureTime = config.getProcessedMeasureTime();
         this.scalerHost = config.getScalerHost();
         this.processLabel = config.getProcessLabel();
+        // Pod name: lets the scaler combine the lag reports of all replicas of the pipeline
+        String hostname = System.getenv("HOSTNAME");
+        this.workerName = hostname != null ? hostname : "";
     }
 
     public void setLag(Long lag) {
@@ -89,6 +93,7 @@ public class ScalingMetrics {
         metrics.put("lastQueryProcessingTime", lastQueryProcessingTime);
         metrics.put("batchSize", batchSize);
         metrics.put("maxBatchSize", maxBatchSize);
+        metrics.put("worker", workerName);
 
         Worker.getLogger().info("[ScalingMetrics] Sending metrics for process {} to scaler {}: Lag: {}, Label: {}, Batch size: {}/{}",
                 processLabel, scalerHost, lag, processLabel, batchSize, maxBatchSize);
