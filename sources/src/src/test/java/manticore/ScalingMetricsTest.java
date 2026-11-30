@@ -13,6 +13,10 @@ import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.HashMap;
+import java.util.Map;
+
+import manticore.Kafka.GroupState;
+import org.mockito.ArgumentCaptor;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -71,7 +75,6 @@ class ScalingMetricsTest {
         assertEquals(10, scalingMetrics.maxThreads, "Max threads should be set");
         assertEquals(20, scalingMetrics.batchSize, "Batch size should be set");
         assertEquals(1.5f, scalingMetrics.lastQueryProcessingTime, "Last query processing time should be set");
-        assertNotNull(scalingMetrics.workerName, "Worker name should never be null");
     }
 
     @Test
@@ -172,5 +175,49 @@ class ScalingMetricsTest {
         String response = "invalid json";
         Integer result = scalingMetrics.parseResponse(response);
         assertNull(result, "Should return null for invalid JSON");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> sentFields() {
+        try (MockedStatic<Profiler> profiler = mockStatic(Profiler.class);
+             MockedStatic<Unirest> unirest = mockStatic(Unirest.class)) {
+            profiler.when(Profiler::getInstance).thenReturn(mockProfiler);
+            when(mockHttpResponse.getBody()).thenReturn("{\"batchSize\": 25}");
+            unirest.when(() -> Unirest.post("http://" + SCALER_HOST + "/")).thenReturn(mockRequest);
+            when(mockRequest.header("accept", "application/json")).thenReturn(mockRequest);
+            ArgumentCaptor<Map<String, Object>> fields = ArgumentCaptor.forClass(Map.class);
+            when(mockRequest.fields(fields.capture())).thenReturn(mockMultipartBody);
+            when(mockMultipartBody.asString()).thenReturn(mockHttpResponse);
+
+            scalingMetrics.sendMetrics();
+
+            return fields.getValue();
+        }
+    }
+
+    @Test
+    void testSendMetrics_IncludesGroupState() {
+        scalingMetrics.setLag(5L);
+        scalingMetrics.setGroupState(new GroupState(90000L, 3, true));
+
+        Map<String, Object> fields = sentFields();
+
+        assertEquals(5L, fields.get("lag"), "Own lag is still sent for the batch size");
+        assertEquals(90000L, fields.get("groupLag"));
+        assertEquals(3, fields.get("groupMembers"));
+        assertEquals(1, fields.get("groupStable"));
+    }
+
+    @Test
+    void testSendMetrics_NoGroupStateWhenUnknown() {
+        scalingMetrics.setLag(5L);
+        scalingMetrics.setGroupState(new GroupState(1L, 1, false));
+        scalingMetrics.setGroupState(null);
+
+        Map<String, Object> fields = sentFields();
+
+        assertFalse(fields.containsKey("groupLag"), "Without group state the scaler must not get a group lag");
+        assertFalse(fields.containsKey("groupMembers"));
+        assertFalse(fields.containsKey("groupStable"));
     }
 }

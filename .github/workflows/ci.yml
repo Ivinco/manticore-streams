@@ -27,8 +27,21 @@ jobs:
       - run: mvn test -DskipTests=false -Dmaven.test.skip=false
         working-directory: sources/src
 
+  php-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.0
+      - name: Scaler and replica.php unit tests
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/phpunit.phar" https://phar.phpunit.de/phpunit-11.phar
+          for dir in docker/scaler docker/manticore; do
+            docker run --rm -v "$PWD/$dir:/app" -v "$RUNNER_TEMP/phpunit.phar:/phpunit.phar:ro" -w /app \
+              php:8.4-cli php /phpunit.phar --do-not-cache-result tests
+          done
+
   image-build:
-    needs: worker-tests
+    needs: [worker-tests, php-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
