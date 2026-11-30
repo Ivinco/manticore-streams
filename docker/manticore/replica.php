@@ -80,11 +80,19 @@ if ($mixedContent !== $fields) {
     }
 }
 
+/**
+ * Runs alter.php in a child process: it ends with exit(0), which must not end replica.php
+ * before the node is verified (alter.php re-creates pq and adds it to the cluster again).
+ */
 function runAlter($needAlter)
 {
     if ($needAlter) {
         Analog::log("SHA mismatch. Run alter");
-        include_once 'alter.php';
+        $code = 'chdir('.var_export(__DIR__, true).'); require "vendor/autoload.php"; '
+            .'\\Analog\\Analog::handler(\\Analog\\Handler\\EchoConsole::init()); '
+            .'include "alter.php";';
+        passthru(escapeshellarg(PHP_BINARY).' -r '.escapeshellarg($code), $exitCode);
+        Analog::log("alter.php exited with $exitCode");
     }
 }
 
