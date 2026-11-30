@@ -2,14 +2,8 @@
 
 class Scaler
 {
-    const SCALE_DELAY = 300;
-
-    /* A worker report counts towards the group lag for this long (workers report every ~5 s) */
-    const REPORT_TTL = 30;
-    /* Scale up when the group needs more than this many seconds to drain its lag */
-    const SCALE_UP_LAG_TIME = 10;
-    /* Scale down only when the whole group drains its lag faster than this (hysteresis) */
-    const SCALE_DOWN_LAG_TIME = 2;
+    /* Default seconds between two replica changes; SCALE_DELAY env overrides it */
+    const SCALE_DELAY = 900;
 
     private $lag;
     private $lastQueryProcessingTime = null;
@@ -17,7 +11,11 @@ class Scaler
     private $threads = 1;
     private $batchSize = 0;
     private $label;
-    private $worker = null;
+    private $groupLag = null;
+    private $groupMembers = null;
+    private $groupStable = null;
+    private $readyReplicas = 0;
+    private $rolloutInProgress = false;
 
     private $maxBatchSize;
     private $minThreads = 1;
@@ -68,7 +66,9 @@ class Scaler
                 'lastQueryProcessingTime',
                 'batchSize',
                 'maxBatchSize',
-                'worker',
+                'groupLag',
+                'groupMembers',
+                'groupStable',
             ] as $k
         ) {
             if (isset($_POST[$k])) {
@@ -76,7 +76,7 @@ class Scaler
             }
         }
 
-        $this->threads = $this->getThreads();
+        $this->loadStatefulSet();
 
         $this->docsPerSecond = $this->getWorkerProcessing();
 
@@ -107,126 +107,45 @@ class Scaler
         return 0;
     }
 
-    private function lagTime($lag)
-    {
-        if ((int)$lag !== 0 && $this->docsPerSecond !== 0) {
-            return $lag / $this->docsPerSecond;
-        }
-        if ((int)$lag !== 0 && $this->docsPerSecond === 0) {
-            return self::SCALE_UP_LAG_TIME + 1;
-        }
-
-        return 0;
-    }
-
-    /**
-     * Stores this worker's report and returns the fresh reports of all workers of the pipeline
-     * as [worker => lag]. Each worker reports only the lag of its own partitions, so scaling
-     * decisions must look at all of them (see manticoresoftware/streams#19).
-     */
-    private function recordReport(): array
-    {
-        $file = DIRECTORY_SEPARATOR.'tmp'.DIRECTORY_SEPARATOR.$this->label.'.reports.json';
-        $fp   = fopen($file, 'c+');
-        if ($fp === false) {
-            return [$this->worker => (int)$this->lag];
-        }
-
-        flock($fp, LOCK_EX);
-        $reports = json_decode(stream_get_contents($fp), true);
-        if ( ! is_array($reports)) {
-            $reports = [];
-        }
-
-        $now                     = time();
-        $reports[$this->worker]  = ['lag' => (int)$this->lag, 'time' => $now];
-        $reports                 = array_filter($reports, function ($report) use ($now) {
-            return isset($report['time']) && $report['time'] >= $now - self::REPORT_TTL;
-        });
-
-        ftruncate($fp, 0);
-        rewind($fp);
-        fwrite($fp, json_encode($reports));
-        fflush($fp);
-        flock($fp, LOCK_UN);
-        fclose($fp);
-
-        return array_map(function ($report) {
-            return $report['lag'];
-        }, $reports);
-    }
-
     public function check(): void
     {
         if ($this->lag !== null) {
-            $lagProcessingTime = $this->lagTime($this->lag);
+            $decision = ScalingDecision::decide([
+                'ownLag'                  => $this->lag,
+                'groupLag'                => $this->groupLag,
+                'groupMembers'            => $this->groupMembers,
+                'groupStable'             => (int)$this->groupStable === 1,
+                'docsPerSecond'           => $this->docsPerSecond,
+                'threads'                 => $this->threads,
+                'readyReplicas'           => $this->readyReplicas,
+                'rolloutInProgress'       => $this->rolloutInProgress,
+                'batchSize'               => $this->batchSize,
+                'maxBatchSize'            => $this->maxBatchSize,
+                'lastQueryProcessingTime' => $this->lastQueryProcessingTime,
+                'maxQueryProcessingTime'  => $this->maxQueryProcessingTime,
+            ]);
 
-            /*
-             * Workers that don't send their name (older images) keep the old behaviour:
-             * the decision is based on this single report.
-             */
-            if (empty($this->worker)) {
-                $reports = null;
-                $groupLagProcessingTime = $lagProcessingTime;
-            } else {
-                $reports = $this->recordReport();
-                $groupLagProcessingTime = $this->lagTime(array_sum($reports));
-                $this->response->groupLag = array_sum($reports);
-                $this->response->reports  = count($reports);
+            $this->response->lagProcessingTime      = $decision['lagProcessingTime'];
+            $this->response->groupLagProcessingTime = $decision['groupLagProcessingTime'];
+            $this->response->lag                    = $this->lag;
+            $this->response->groupLag               = $this->groupLag;
+            $this->response->docsPerSecond          = $this->docsPerSecond;
+            $this->response->reason                 = $decision['reason'];
+
+            if ($decision['batch'] === 'inc') {
+                $this->increaseBatch();
+            } elseif ($decision['batch'] === 'dec') {
+                $this->decreaseBatch();
             }
 
-            $this->response->lagProcessingTime = $lagProcessingTime;
-            $this->response->groupLagProcessingTime = $groupLagProcessingTime;
-            $this->response->lag               = $this->lag;
-            $this->response->docsPerSecond     = $this->docsPerSecond;
-
-
-            if ( ! empty($this->lastQueryProcessingTime) && $this->lastQueryProcessingTime >= $this->maxQueryProcessingTime) {
+            if ($decision['scale'] === 'up') {
                 $this->scaleUp();
-                $this->response->reason = "Scale by latency";
-            } elseif ( ! empty($this->batchSize) && ! empty($this->maxBatchSize) && $this->batchSize >= $this->maxBatchSize
-                && $lagProcessingTime > self::SCALE_UP_LAG_TIME
-            ) {
-                $this->scaleUp();
-                $this->response->reason = "Scale cause max batch";
-            } elseif ($lagProcessingTime > self::SCALE_UP_LAG_TIME) {
-                if ($this->threads > 1) {
-                    $this->scaleUp();
-                }
-                $this->increaseBatch();
-                $this->response->reason = "Inc batch cause lag processing > ".self::SCALE_UP_LAG_TIME;
-            } elseif ($lagProcessingTime < self::SCALE_UP_LAG_TIME) {
-                if ($this->threads == 1) {
-                    $this->decreaseBatch();
-                    $this->response->reason = "Dec batch cause lag processing < ".self::SCALE_UP_LAG_TIME;
-                } elseif ($this->canScaleDown($reports, $groupLagProcessingTime)) {
-                    $this->scaleDown();
-                    $this->response->reason = $reports === null
-                        ? "Scale down cause lag processing < ".self::SCALE_UP_LAG_TIME
-                        : "Scale down cause group lag processing < ".self::SCALE_DOWN_LAG_TIME;
-                } else {
-                    $this->response->reason = "Hold: group lag processing ".round($groupLagProcessingTime, 1)
-                        ."s, reports from ".($reports === null ? 1 : count($reports))."/".$this->threads." workers";
-                }
+            } elseif ($decision['scale'] === 'down') {
+                $this->scaleDown();
             }
         }
-
 
         $this->response->printResponse();
-    }
-
-    /**
-     * A single worker with no backlog (e.g. one that has just received its partitions) must not
-     * scale the pipeline down while the others are behind: require fresh reports from every
-     * replica and a low lag for the whole group.
-     */
-    private function canScaleDown(?array $reports, $groupLagProcessingTime): bool
-    {
-        if ($reports === null) {
-            return true;
-        }
-
-        return count($reports) >= $this->threads && $groupLagProcessingTime < self::SCALE_DOWN_LAG_TIME;
     }
 
     private function increaseBatch(): void
@@ -310,23 +229,38 @@ class Scaler
         $this->setNextScaling();
     }
 
-    private function getThreads(): int
+    /**
+     * Desired and ready replicas of the pipeline statefulset, and whether it is being rolled out.
+     */
+    private function loadStatefulSet(): void
     {
         $host
-                 = "https://kubernetes.default.svc/apis/apps/v1/namespaces/$this->namespace/statefulsets/$this->releaseName-$this->label-pipeline/scale";
+                 = "https://kubernetes.default.svc/apis/apps/v1/namespaces/$this->namespace/statefulsets/$this->releaseName-$this->label-pipeline";
         $request = $this->curl->get($host);
-        if (isset($request['result']['status']['replicas'])) {
-            return (int)$request['result']['status']['replicas'];
-        }
+        $sts     = $request['result'] ?? [];
 
-        return 1;
+        $this->threads       = (int)($sts['spec']['replicas'] ?? $sts['status']['replicas'] ?? 1);
+        $this->readyReplicas = (int)($sts['status']['readyReplicas'] ?? 0);
+
+        $status                  = $sts['status'] ?? [];
+        $this->rolloutInProgress = empty($sts)
+            || ($status['observedGeneration'] ?? 0) < ($sts['metadata']['generation'] ?? 0)
+            || ($status['currentRevision'] ?? '') !== ($status['updateRevision'] ?? '')
+            || (int)($status['updatedReplicas'] ?? 0) < $this->threads;
+    }
+
+    private function scaleDelay(): int
+    {
+        $delay = getenv('SCALE_DELAY');
+
+        return is_numeric($delay) && (int)$delay > 0 ? (int)$delay : self::SCALE_DELAY;
     }
 
     private function setNextScaling()
     {
         file_put_contents(
             DIRECTORY_SEPARATOR.'tmp'.DIRECTORY_SEPARATOR.$this->label.'.dat',
-            time() + self::SCALE_DELAY
+            time() + $this->scaleDelay()
         );
     }
 

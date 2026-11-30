@@ -180,6 +180,8 @@ mysql:
   ]
 
 scaler:
+  # Seconds between two replica changes of a pipeline
+  scaleDelay: 900
   php:
     image:
       repository: ghcr.io/manticoresoftware/streams/scaler

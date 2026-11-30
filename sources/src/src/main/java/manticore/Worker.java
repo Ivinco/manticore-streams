@@ -17,6 +17,7 @@ import manticore.Kafka.Admin;
 import manticore.Kafka.Consumer;
 
 public class Worker {
+    private static final long GROUP_STATE_TIMEOUT_MS = 5000;
     private String processLabel;
     private String inputTopic;
     private String inputGroupName;
@@ -286,9 +287,29 @@ public class Worker {
             runtimeMetrics.sendMetrics(RuntimeMetrics.TYPE_LAG, values);
 
             logger.debug("[Worker] Sent lag metric {} for process {}", consumerLAG, processLabel);
-            scheduler.execute(() -> runScheduledTask("scale batch size", () -> setBatchSize(scalingMetrics.sendMetrics())));
+            scheduler.execute(() -> runScheduledTask("scale batch size", () -> {
+                updateGroupState();
+                setBatchSize(scalingMetrics.sendMetrics());
+            }));
         } catch (Exception e) {
             logger.warn("[Worker] Failed to send lag metric for process {}: {}", processLabel, e.getMessage());
+        }
+    }
+
+    /**
+     * Reads the lag and membership of the whole consumer group, so the scaler can decide on the
+     * replica count from the group state rather than from this worker's partitions only.
+     */
+    protected void updateGroupState() {
+        if (inputGroupName == null || inputTopic == null) {
+            return;
+        }
+        try {
+            scalingMetrics.setGroupState(admin.describeGroup(
+                    inputGroupName, Arrays.asList(inputTopic.split(",")), GROUP_STATE_TIMEOUT_MS));
+        } catch (Exception e) {
+            scalingMetrics.setGroupState(null);
+            logger.warn("[Worker] Failed to read consumer group {} state: {}", inputGroupName, e.getMessage());
         }
     }
 
