@@ -288,6 +288,13 @@ jobs:
       - name: Verify Kafka processing result
         if: github.event_name != 'pull_request' || needs.changes.outputs.relevant == 'true'
         run: bash .github/scripts/k8s/verify-kafka-processing.sh
+      - name: Verify client Service excludes NotReady pods
+        id: pipeline_readiness
+        if: github.event_name != 'pull_request' || needs.changes.outputs.relevant == 'true'
+        run: bash .github/scripts/k8s/verify-pipeline-readiness.sh
+      - name: Verify safe cluster recovery with unreachable peers
+        if: ${{ !cancelled() && (steps.pipeline_readiness.outcome == 'success' || steps.pipeline_readiness.outcome == 'failure') }}
+        run: bash .github/scripts/k8s/verify-safe-cluster-recovery.sh
       - name: Collect diagnostics
         if: always() && (github.event_name != 'pull_request' || needs.changes.outputs.relevant == 'true')
         run: bash .github/scripts/k8s/collect-diagnostics.sh artifacts/k8s
