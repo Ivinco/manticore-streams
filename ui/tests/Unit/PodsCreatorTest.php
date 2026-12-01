@@ -218,7 +218,7 @@ class PodsCreatorTest extends TestCase
     {
 
         $this->curl->shouldReceive('sendFile')
-                   ->times(2)
+                   ->times(3)
                    ->andReturn(['status' => CurlService::STATUS_SUCCESS]);
 
 
@@ -229,7 +229,7 @@ class PodsCreatorTest extends TestCase
             }
         };
         $contextService->makeStream();
-        self::assertSame(2, $contextService->getGeneratedResourcesCount());
+        self::assertSame(3, $contextService->getGeneratedResourcesCount());
     }
 
     public function testMakeConfigmap(): void
@@ -241,6 +241,56 @@ class PodsCreatorTest extends TestCase
         $streamsService = new StreamsService($this->curl, $this->stream, $this->defaultValues);
         $streamsService->setProcessId(1);
         $streamsService->createConfigmap("testname");
+    }
+
+    private function statefulSet(string $serviceName): array
+    {
+        return [
+            'apiVersion' => 'apps/v1',
+            'kind'       => 'StatefulSet',
+            'metadata'   => ['name' => 'ms-m1-pipeline'],
+            'spec'       => ['serviceName' => $serviceName, 'replicas' => 1],
+        ];
+    }
+
+    private function replacingService(): StreamsService
+    {
+        return new class ($this->curl, $this->stream, $this->defaultValues) extends StreamsService {
+            public function replace(string $url, array $yaml): bool
+            {
+                return $this->replaceResource($url, $yaml);
+            }
+        };
+    }
+
+    public function testReplaceStatefulSetWithChangedServiceNameRecreatesItKeepingPods(): void
+    {
+        $url = 'https://kubernetes.default.svc/apis/apps/v1/namespaces/ns/statefulsets';
+        $this->curl = Mockery::mock(KubeService::class);
+        $this->curl->shouldReceive('get')->with("$url/ms-m1-pipeline")->twice()->andReturn(
+            ['status' => CurlService::STATUS_SUCCESS, 'result' => $this->statefulSet('m1-pipeline')],
+            ['status' => CurlService::STATUS_ERROR, 'message' => 'Request error. Status = 404']
+        );
+        $this->curl->shouldReceive('remove')->with("$url/ms-m1-pipeline?propagationPolicy=Orphan")->once()
+            ->andReturn(['status' => CurlService::STATUS_SUCCESS]);
+        $this->curl->shouldReceive('sendFile')->with($url, Mockery::pattern('/serviceName: m1-pipeline-replication/'))
+            ->once()->andReturn(['status' => CurlService::STATUS_SUCCESS]);
+        $this->curl->shouldNotReceive('replaceRequest');
+
+        self::assertTrue($this->replacingService()->replace($url, $this->statefulSet('m1-pipeline-replication')));
+    }
+
+    public function testReplaceStatefulSetWithSameServiceNameReplacesIt(): void
+    {
+        $url = 'https://kubernetes.default.svc/apis/apps/v1/namespaces/ns/statefulsets';
+        $this->curl = Mockery::mock(KubeService::class);
+        $this->curl->shouldReceive('get')->once()
+            ->andReturn(['status' => CurlService::STATUS_SUCCESS, 'result' => $this->statefulSet('m1-pipeline-replication')]);
+        $this->curl->shouldReceive('replaceRequest')->with("$url/ms-m1-pipeline", Mockery::any())->once()
+            ->andReturn(['status' => CurlService::STATUS_SUCCESS]);
+        $this->curl->shouldNotReceive('remove');
+
+        self::assertTrue($this->replacingService()->replace($url, $this->statefulSet('m1-pipeline-replication')));
     }
 
     public function testRemoveConfigmap(): void
