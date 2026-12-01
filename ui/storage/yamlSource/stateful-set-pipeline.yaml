@@ -16,7 +16,7 @@ spec:
   selector:
     matchLabels:
       name:  m{{ STREAM_ID }}-pipeline
-  serviceName: m{{ STREAM_ID }}-pipeline
+  serviceName: m{{ STREAM_ID }}-pipeline-replication
   template:
     metadata:
       labels:
@@ -76,7 +76,7 @@ spec:
           - name: PIPELINE
             value: "m{{ STREAM_ID }}"
           - name: MANTICORE_SERVICE_PATH
-            value: ".m{{ STREAM_ID }}-pipeline.{{ NAMESPACE }}.svc.cluster.local"
+            value: ".m{{ STREAM_ID }}-pipeline-replication.{{ NAMESPACE }}.svc.cluster.local"
           - name: MANTICORE_RULES
             value: "{{ Values.manticore.configAdditiveFields }}"
           - name: MANTICORE_PORT

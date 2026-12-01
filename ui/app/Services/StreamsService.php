@@ -159,6 +159,10 @@ class StreamsService
         if ($existedResource['status'] === CurlService::STATUS_SUCCESS) {
             $existedResource = $existedResource['result'];
 
+            if ($this->isServiceNameChanged($existedResource, $yaml)) {
+                return $this->recreateStatefulSet($url, $yaml);
+            }
+
             $existedResource = array_merge($existedResource, $yaml);
             $result = $this->kubeService->replaceRequest($url, $this->emitYaml($existedResource));
 
@@ -174,6 +178,49 @@ class StreamsService
         $this->errors[] = $this->kubeService->getError();
 
         return false;
+    }
+
+    /**
+     * spec.serviceName of a statefulset is immutable, so a replace can't change it
+     * (pipelines created before the replication service was split from the client one)
+     */
+    protected function isServiceNameChanged(array $existed, array $new): bool
+    {
+        return ($existed['kind'] ?? '') === 'StatefulSet'
+            && isset($existed['spec']['serviceName'], $new['spec']['serviceName'])
+            && $existed['spec']['serviceName'] !== $new['spec']['serviceName'];
+    }
+
+    /**
+     * Deletes the statefulset but keeps its pods and volumes (orphan), then creates it again:
+     * the new statefulset adopts the running pods and replaces them one by one (rolling update),
+     * so the pipeline keeps working and keeps its data
+     */
+    protected function recreateStatefulSet(string $url, array $yaml): bool
+    {
+        $result = $this->kubeService->remove($url.'?propagationPolicy=Orphan');
+        if ($result['status'] === CurlService::STATUS_ERROR) {
+            $this->errors[] = $this->kubeService->getError();
+
+            return false;
+        }
+
+        // The garbage collector removes the orphan finalizer before the object is gone
+        for ($i = 0; $i < 60; $i++) {
+            if ($this->kubeService->get($url)['status'] === CurlService::STATUS_ERROR) {
+                break;
+            }
+            sleep(1);
+        }
+
+        $result = $this->kubeService->sendFile(substr($url, 0, strrpos($url, '/')), $this->emitYaml($yaml));
+        if ($result['status'] === CurlService::STATUS_ERROR) {
+            $this->errors[] = $this->kubeService->getError();
+
+            return false;
+        }
+
+        return true;
     }
 
     public function removeStream(): array
