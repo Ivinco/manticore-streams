@@ -100,15 +100,36 @@ class StreamsClusterJson extends ManticoreStreamsJson
     }
 }
 
+/** Whether the manticore container of the pod passes its readiness probe (synced in a primary cluster) */
+function isManticoreReady(array $pod): bool
+{
+    foreach ($pod['status']['containerStatuses'] ?? [] as $container) {
+        $name = $container['name'] ?? '';
+        if ($name === 'manticore' || substr($name, -strlen('-manticore')) === '-manticore') {
+            return ($container['ready'] ?? false) === true;
+        }
+    }
+
+    return false;
+}
+
 /**
  * Like manticoresearch-helm, the cluster nodes are checked with a real connection before searchd
  * starts, so a running peer is found even if its pod is NotReady (manticoresoftware/streams#20).
  * A live peer can only be another pod of this statefulset, so the candidates are those pods by DNS
- * name (the pipeline service publishes not-ready addresses); the IPs stored in manticore.json are
+ * name (the replication service publishes not-ready addresses); the IPs stored in manticore.json are
  * not probed: they change on every pod restart and probing dead IPs outlasts the startup probe.
- * Live peers become the node list and searchd joins them. With no live peer, replica 0 starts the
- * cluster from its local data: Galera only does that with safe_to_bootstrap: 1, which is what an
- * operator would set by hand after a full stop.
+ * Live peers become the node list and searchd joins them. A peer created by the statefulset before its
+ * governing service changed (a rolling update after the replication service was split from the
+ * client one) is only resolvable through its own subdomain, so it is reached by that name.
+ *
+ * With no live peer, replica 0 starts the cluster from its local data: Galera only does that with
+ * safe_to_bootstrap: 1, which is what an operator would set by hand after a full stop. It is only
+ * safe when no other node runs the cluster, so replica 0 waits and checks again while the Kubernetes
+ * API can't be read or shows a peer that is ready, i.e. synced in a primary cluster that may have
+ * newer data: such a peer is alive but not reachable (e.g. DNS failure), and a second cluster
+ * started from stale data would mean a split brain. searchd is not started meanwhile: with no
+ * cluster to join, the start would create a new one.
  */
 function refreshClusterNodes(
     StreamsClusterJson $manticoreJson,
@@ -121,27 +142,73 @@ function refreshClusterNodes(
     bool $isZeroReplica,
     $notification
 ): void {
-    $pods = [];
-    if ( ! (defined('DEV') && DEV === true)) {
-        try {
-            foreach ($api->getManticorePods($labels)['items'] ?? [] as $pod) {
-                $name = $pod['metadata']['name'] ?? '';
-                if ($name !== '' && $name !== $hostname) {
-                    $pods[] = $name.$hostAppend;
+    $notified = false;
+    while (true) {
+        $pods         = [];
+        $ownSubdomain  = null;
+        if ( ! (defined('DEV') && DEV === true)) {
+            try {
+                foreach ($api->getManticorePods($labels)['items'] ?? [] as $pod) {
+                    $name = $pod['metadata']['name'] ?? '';
+                    if ($name === $hostname) {
+                        $ownSubdomain = $pod['spec']['subdomain'] ?? null;
+                    } elseif ($name !== '') {
+                        $pods[$name] = $pod;
+                    }
                 }
+            } catch (Throwable $exception) {
+                Analog::log("Can't list pods: ".$exception->getMessage());
+                if ( ! $isZeroReplica) {
+                    return;
+                }
+                waitBeforeBootstrap("can't list the pods of the cluster", $hostname, $pipeline, $notification, $notified);
+                continue;
             }
-        } catch (Throwable $exception) {
-            Analog::log("Can't list pods: ".$exception->getMessage());
+        }
+
+        $hosts = [];
+        foreach ($pods as $name => $pod) {
+            $subdomain = $pod['spec']['subdomain'] ?? null;
+            $hosts[]   = $ownSubdomain !== null && $subdomain !== null && $subdomain !== $ownSubdomain
+                ? $name.preg_replace('/^\.[^.]+/', '.'.$subdomain, $hostAppend)
+                : $name.$hostAppend;
+        }
+        $alive = findLiveNodes($hosts, $port, $pipeline);
+        Analog::log("Live cluster nodes: ".json_encode($alive));
+        if ($alive !== [] || ! $isZeroReplica) {
+            $manticoreJson->setNodes($alive);
 
             return;
         }
+
+        $readyPeers = array_keys(array_filter($pods, 'isManticoreReady'));
+        if ($readyPeers === []) {
+            break;
+        }
+        waitBeforeBootstrap('pods '.implode(', ', $readyPeers).' are ready (in a primary cluster) but not reachable',
+            $hostname, $pipeline, $notification, $notified);
     }
 
+    $manticoreJson->setNodes([]);
+    if (is_writable(GRASTATE)) {
+        $grastate = (string)file_get_contents(GRASTATE);
+        if (preg_match('/^safe_to_bootstrap:\s*0\s*$/m', $grastate)) {
+            file_put_contents(GRASTATE, preg_replace('/^safe_to_bootstrap:\s*0\s*$/m', 'safe_to_bootstrap: 1', $grastate));
+            Analog::log("No live cluster node: start the cluster from local data (safe_to_bootstrap: 1)");
+            $notification->sendMessage('Zero node ('.$hostname.') starts cluster '.$pipeline
+                .' from local data: no other node of the cluster is alive');
+        }
+    }
+}
+
+/** The pods that run searchd with this cluster, as host:port of the cluster node list */
+function findLiveNodes(array $hosts, $port, $pipeline): array
+{
     // A peer that runs searchd answers at once; keep a dead one from costing 60 s per attempt
     $socketTimeout = ini_set('default_socket_timeout', '2');
     try {
         $alive = [];
-        foreach ($pods as $host) {
+        foreach ($hosts as $host) {
             try {
                 $connection = new ManticoreStreamsConnector($host, $port, $pipeline, 1);
                 if ($connection->checkClusterName()) {
@@ -154,18 +221,19 @@ function refreshClusterNodes(
     } finally {
         ini_set('default_socket_timeout', $socketTimeout);
     }
-    Analog::log("Live cluster nodes: ".json_encode($alive));
-    $manticoreJson->setNodes($alive);
 
-    if ($alive === [] && $isZeroReplica && is_writable(GRASTATE)) {
-        $grastate = (string)file_get_contents(GRASTATE);
-        if (preg_match('/^safe_to_bootstrap:\s*0\s*$/m', $grastate)) {
-            file_put_contents(GRASTATE, preg_replace('/^safe_to_bootstrap:\s*0\s*$/m', 'safe_to_bootstrap: 1', $grastate));
-            Analog::log("No live cluster node: start the cluster from local data (safe_to_bootstrap: 1)");
-            $notification->sendMessage('Zero node ('.$hostname.') starts cluster '.$pipeline
-                .' from local data: no other node of the cluster is alive');
-        }
+    return $alive;
+}
+
+function waitBeforeBootstrap(string $reason, string $hostname, $pipeline, $notification, bool &$notified): void
+{
+    Analog::log("No live cluster node found, but $reason: don't start the cluster from local data, check again");
+    if ( ! $notified) {
+        $notification->sendMessage('Zero node ('.$hostname.') of '.$pipeline.' waits: no live cluster node found, but '
+            .$reason);
+        $notified = true;
     }
+    sleep(5);
 }
 
 if ( ! empty($telegramChatId) && ! empty($telegramToken)) {

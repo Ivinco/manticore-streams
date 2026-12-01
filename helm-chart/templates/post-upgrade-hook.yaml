@@ -95,7 +95,7 @@ spec:
           - name: COLUMNAR_PORT
             value: "{{.Values.columnar.service.sqlPort}}"
           - name: MANTICORE_HOST
-            value: "{{ .Release.Name }}-{{ printf "{{ STREAM_ID }}" }}-pipeline-0.{{ printf "{{ STREAM_ID }}" }}-pipeline.{{ .Release.Namespace }}.svc.cluster.local"
+            value: "{{ .Release.Name }}-{{ printf "{{ STREAM_ID }}" }}-pipeline-0.{{ printf "{{ STREAM_ID }}" }}-pipeline-replication.{{ .Release.Namespace }}.svc.cluster.local"
           - name: MANTICORE_PORT
             value: "9306"
           - name: SUPERADMIN_EMAIL

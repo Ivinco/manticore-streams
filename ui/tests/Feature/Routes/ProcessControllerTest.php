@@ -465,7 +465,7 @@ data:
             KubeService::class,
             Mockery::mock(KubeService::class, function ($mock) {
                     $mock->shouldReceive('sendFile')
-                        ->twice()
+                        ->times(3)
                         ->andReturn([
                             'status' => CurlService::STATUS_SUCCESS,
                         ]);

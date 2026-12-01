@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: m{{ STREAM_ID }}-pipeline-replication
+  namespace: {{ NAMESPACE }}
+  labels:
+    name: {{ NAME }}
+    streamID: "{{ STREAM_ID }}"
+    helm.sh/chart: {{ CHART_NAME }}
+    app.kubernetes.io/instance: {{ RELEASE_NAME }}
+    app.kubernetes.io/managed-by: {{ RELEASE_SERVICE }}
+    app.kubernetes.io/app: m{{ STREAM_ID }}-pipeline
+spec:
+  # Governing service of the pipeline statefulset, as manticoresearch-helm's replication service:
+  # pod DNS names (used to join the cluster) must resolve while a pod is not ready yet.
+  # Client traffic goes through m{{ STREAM_ID }}-pipeline, which only has ready pods.
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    name: m{{ STREAM_ID }}-pipeline
+  ports:
+    - port: {{ Values.manticore.service.sqlPort }}
+      targetPort: {{ Values.manticore.service.sqlPort }}
+      name: manticore-sql
+    - port: 9312
+      targetPort: 9312
+      name: manticore-binary
