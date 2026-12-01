@@ -11,9 +11,6 @@ metadata:
     app.kubernetes.io/managed-by: {{ RELEASE_SERVICE }}
     app.kubernetes.io/app: m{{ STREAM_ID }}-pipeline
 spec:
-  # Pod DNS names (used to join the cluster) must resolve while a pod is not ready yet,
-  # as in manticoresearch-helm's replication service
-  publishNotReadyAddresses: true
   selector:
     name: m{{ STREAM_ID }}-pipeline
   ports:
