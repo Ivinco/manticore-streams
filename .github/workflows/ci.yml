@@ -295,6 +295,12 @@ jobs:
       - name: Verify safe cluster recovery with unreachable peers
         if: ${{ !cancelled() && (steps.pipeline_readiness.outcome == 'success' || steps.pipeline_readiness.outcome == 'failure') }}
         run: bash .github/scripts/k8s/verify-safe-cluster-recovery.sh
+      - name: Verify safe cluster recovery with unreachable NotReady peers
+        if: ${{ !cancelled() && (steps.pipeline_readiness.outcome == 'success' || steps.pipeline_readiness.outcome == 'failure') }}
+        run: bash .github/scripts/k8s/verify-safe-cluster-recovery.sh notready
+      - name: Verify safe cluster recovery after an out-of-order full shutdown
+        if: ${{ !cancelled() && (steps.pipeline_readiness.outcome == 'success' || steps.pipeline_readiness.outcome == 'failure') }}
+        run: bash .github/scripts/k8s/verify-safe-cluster-recovery.sh stopped
       - name: Collect diagnostics
         if: always() && (github.event_name != 'pull_request' || needs.changes.outputs.relevant == 'true')
         run: bash .github/scripts/k8s/collect-diagnostics.sh artifacts/k8s
