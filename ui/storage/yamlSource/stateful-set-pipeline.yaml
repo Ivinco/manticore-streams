@@ -17,6 +17,9 @@ spec:
     matchLabels:
       name:  m{{ STREAM_ID }}-pipeline
   serviceName: m{{ STREAM_ID }}-pipeline-replication
+  # After a full stop the node that left the cluster last starts it, whatever its ordinal,
+  # so all pods have to start without waiting for the lower ones to be ready
+  podManagementPolicy: Parallel
   template:
     metadata:
       labels:

@@ -21,3 +21,19 @@ By analyzing the load, the Manticore can [increase or decrease](ReadyToWork/Admi
 of its instances to speed up processing or save resources.
 
 ![Work model](./work_model.jpg)
+
+## Pipeline cluster recovery
+
+The Manticore nodes of a pipeline (the pods of its StatefulSet) form a replication cluster. When a pod starts,
+it probes the other pods of the StatefulSet and joins the ones that run the cluster, even if they are NotReady.
+If none is reachable, the pod starts the cluster from its own data only when that can't lose writes:
+
+- Galera marked it `safe_to_bootstrap: 1` in `/var/lib/manticore/grastate.dat`, i.e. it left the cluster last.
+  This can be any pod, so the StatefulSet starts its pods in parallel; the others wait and join it.
+- It is the only pod of the StatefulSet.
+
+Otherwise the pod waits, rechecks every 5 seconds and sends a notification, without starting a second cluster
+from possibly stale data. If all pods were stopped at once (e.g. a node crash), Galera marks none of them as
+safe. Then choose the pod with the newest data (the highest `seqno` in `grastate.dat`, or the one that was
+primary last) and set `safe_to_bootstrap: 1` in its `grastate.dat`; it starts the cluster within seconds and the
+other pods join it.
