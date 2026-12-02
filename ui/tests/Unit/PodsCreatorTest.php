@@ -317,6 +317,25 @@ class PodsCreatorTest extends TestCase
         }
     }
 
+    public function testReplaceStatefulSetWithChangedPodManagementPolicyRecreatesIt(): void
+    {
+        $url = 'https://kubernetes.default.svc/apis/apps/v1/namespaces/ns/statefulsets';
+        $this->curl = Mockery::mock(KubeService::class);
+        $parallel = $this->statefulSet('m1-pipeline-replication');
+        $parallel['spec']['podManagementPolicy'] = 'Parallel';
+        $this->curl->shouldReceive('get')->with("$url/ms-m1-pipeline")->twice()->andReturn(
+            ['status' => CurlService::STATUS_SUCCESS, 'result' => $this->statefulSet('m1-pipeline-replication')],
+            ['status' => CurlService::STATUS_ERROR, 'message' => 'Request error. Status = 404']
+        );
+        $this->curl->shouldReceive('remove')->with("$url/ms-m1-pipeline?propagationPolicy=Orphan")->once()
+            ->andReturn(['status' => CurlService::STATUS_SUCCESS]);
+        $this->curl->shouldReceive('sendFile')->with($url, Mockery::pattern('/podManagementPolicy: Parallel/'))
+            ->once()->andReturn(['status' => CurlService::STATUS_SUCCESS]);
+        $this->curl->shouldNotReceive('replaceRequest');
+
+        self::assertTrue($this->replacingService()->replace($url, $parallel));
+    }
+
     public function testReplaceStatefulSetWithSameServiceNameReplacesIt(): void
     {
         $url = 'https://kubernetes.default.svc/apis/apps/v1/namespaces/ns/statefulsets';
