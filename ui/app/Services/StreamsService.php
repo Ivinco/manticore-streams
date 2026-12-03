@@ -159,7 +159,7 @@ class StreamsService
         if ($existedResource['status'] === CurlService::STATUS_SUCCESS) {
             $existedResource = $existedResource['result'];
 
-            if ($this->isServiceNameChanged($existedResource, $yaml)) {
+            if ($this->isImmutableSpecChanged($existedResource, $yaml)) {
                 return $this->recreateStatefulSet($url, $yaml);
             }
 
@@ -181,14 +181,29 @@ class StreamsService
     }
 
     /**
-     * spec.serviceName of a statefulset is immutable, so a replace can't change it
-     * (pipelines created before the replication service was split from the client one)
+     * spec.serviceName and spec.podManagementPolicy of a statefulset are immutable, so a replace
+     * can't change them (pipelines created before the replication service was split from the client
+     * one and before their pods started in parallel)
      */
-    protected function isServiceNameChanged(array $existed, array $new): bool
+    protected function isImmutableSpecChanged(array $existed, array $new): bool
     {
-        return ($existed['kind'] ?? '') === 'StatefulSet'
-            && isset($existed['spec']['serviceName'], $new['spec']['serviceName'])
-            && $existed['spec']['serviceName'] !== $new['spec']['serviceName'];
+        if (($existed['kind'] ?? '') !== 'StatefulSet') {
+            return false;
+        }
+        foreach (['serviceName', 'podManagementPolicy'] as $field) {
+            // podManagementPolicy defaults to OrderedReady
+            $old = $existed['spec'][$field] ?? ($field === 'podManagementPolicy' ? 'OrderedReady' : null);
+            if (isset($new['spec'][$field]) && $old !== $new['spec'][$field]) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    protected function sleep(int $seconds): void
+    {
+        sleep($seconds);
     }
 
     /**
@@ -205,12 +220,23 @@ class StreamsService
             return false;
         }
 
-        // The garbage collector removes the orphan finalizer before the object is gone
+        // The garbage collector removes the orphan finalizer before the object is gone. Only a 404
+        // confirms the deletion: any other error (e.g. a temporary 500) says nothing, so check again
+        $deleted = false;
         for ($i = 0; $i < 60; $i++) {
-            if ($this->kubeService->get($url)['status'] === CurlService::STATUS_ERROR) {
+            $result = $this->kubeService->get($url);
+            if ($result['status'] === CurlService::STATUS_ERROR
+                && strpos($result['message'] ?? '', 'Status = 404') !== false
+            ) {
+                $deleted = true;
                 break;
             }
-            sleep(1);
+            $this->sleep(1);
+        }
+        if ( ! $deleted) {
+            $this->errors[] = "Statefulset $url was not deleted in time, not creating it again";
+
+            return false;
         }
 
         $result = $this->kubeService->sendFile(substr($url, 0, strrpos($url, '/')), $this->emitYaml($yaml));
