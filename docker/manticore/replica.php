@@ -260,6 +260,20 @@ function refreshClusterNodes(
     $pipeline,
     $notification
 ): void {
+    // The library supplies a synthetic existing-cluster configuration in DEV,
+    // even on the first start when grastate.dat does not exist. Preserve the
+    // standalone startup path; the Kubernetes safety checks do not apply here.
+    if (defined('DEV') && DEV === true) {
+        if (is_writable(GRASTATE)) {
+            $grastate = (string)file_get_contents(GRASTATE);
+            file_put_contents(GRASTATE,
+                preg_replace('/^safe_to_bootstrap:\\s*0\\s*$/m', 'safe_to_bootstrap: 1', $grastate));
+        }
+        $manticoreJson->setNodes([]);
+
+        return;
+    }
+
     $notified = false;
     while (true) {
         $pods         = [];
@@ -318,9 +332,7 @@ function refreshClusterNodes(
 
         if ($pods === []) {
             try {
-                // DEV is the explicitly standalone docker-compose environment.
-                $onlyReplica = (defined('DEV') && DEV === true)
-                    || ($ownPod !== null && $api->isOnlyDataReplica($ownPod, $hostname));
+                $onlyReplica = $ownPod !== null && $api->isOnlyDataReplica($ownPod, $hostname);
             } catch (Throwable $exception) {
                 // An API failure cannot establish that no other replica has data.
                 waitBeforeBootstrap("can't verify the StatefulSet and its data PVCs", $hostname, $pipeline,
