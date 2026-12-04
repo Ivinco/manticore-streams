@@ -129,6 +129,11 @@ for ordinal in 0 1 2; do
   test -n "${pvcs[$ordinal]}"
 done
 k scale "statefulset/$fixture" --replicas=0
+# OrderedReady refuses to scale down unhealthy pods. All searchd processes
+# have already been stopped gracefully and Galera flags checked above, so
+# explicitly delete the fixture pods with normal graceful termination.
+# Keep the StatefulSet at zero to prevent it from recreating them.
+k delete pod -l "name=$fixture" --ignore-not-found --wait=true --timeout=120s
 end=$((SECONDS + 180))
 while [[ $(k get pods -l "name=$fixture" -o json | jq -r '.items | length') != 0 ]]; do
   if (( SECONDS >= end )); then
