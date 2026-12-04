@@ -317,6 +317,9 @@ jobs:
       - name: Verify recovery from the last stopped non-zero replica
         if: ${{ !cancelled() && steps.kafka_processing.outcome == 'success' }}
         run: bash .github/scripts/k8s/verify-retained-replica-data.sh last
+      - name: Verify automatic recovery of a true singleton with only one data PVC
+        if: ${{ !cancelled() && steps.kafka_processing.outcome == 'success' }}
+        run: bash .github/scripts/k8s/verify-retained-replica-data.sh singleton
       - name: Collect diagnostics
         if: always() && (github.event_name != 'pull_request' || needs.changes.outputs.relevant == 'true')
         run: bash .github/scripts/k8s/collect-diagnostics.sh artifacts/k8s

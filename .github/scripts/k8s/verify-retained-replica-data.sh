@@ -2,14 +2,17 @@
 set -euo pipefail
 
 # A separate Manticore-only fixture: no Kafka/scaler, no production pipeline changes.
-mode=${1:?Specify single or last}
+mode=${1:?Specify single, last or singleton}
 case "$mode" in
   single) fixture=replica-recovery-single; pipeline=recoverysingle ;;
   last) fixture=replica-recovery-last; pipeline=recoverylast ;;
+  singleton) fixture=replica-recovery-singleton; pipeline=recoverysingleton ;;
   *) echo "Unknown recovery scenario: $mode" >&2; exit 2 ;;
 esac
 cluster=${pipeline}_cluster
 rule_id=987654321
+replicas=3
+if [[ $mode == singleton ]]; then replicas=1; fi
 k() { kubectl -n "$APP_NAMESPACE" "$@"; }
 node() { local ordinal=$1; shift; k exec "$fixture-$ordinal" -c manticore -- "$@"; }
 sql() { local ordinal=$1; shift; node "$ordinal" sh -ec 'mysql -h0 -P"$MANTICORE_PORT" --connect-timeout=3 -B -N -e "$1"' sh "$1"; }
@@ -58,10 +61,10 @@ spec:
     - name: binary
       port: 9312
 YAML
-k get statefulset "$PIPELINE" -o json | jq --arg name "$fixture" --arg namespace "$APP_NAMESPACE" --arg pipeline "$pipeline" '
+k get statefulset "$PIPELINE" -o json | jq --arg name "$fixture" --arg namespace "$APP_NAMESPACE" --arg pipeline "$pipeline" --argjson replicas "$replicas" '
   .spec as $spec | {
     apiVersion: "apps/v1", kind: "StatefulSet", metadata: {name: $name},
-    spec: ($spec | .replicas = 3 | .serviceName = $name |
+    spec: ($spec | .replicas = $replicas | .serviceName = $name |
       .selector = {matchLabels: {name: $name}} |
       .template.metadata = {labels: (.template.metadata.labels | .name = $name | .["app.kubernetes.io/pipeline"] = $pipeline)} |
       .template.spec.containers = [.template.spec.containers[] | select(.name | endswith("-manticore")) |
@@ -73,6 +76,29 @@ k get statefulset "$PIPELINE" -o json | jq --arg name "$fixture" --arg namespace
       .volumeClaimTemplates |= map(.metadata = {name: .metadata.name, labels: {"recovery-fixture": $name}} | del(.status)))
   }' | k apply -f -
 k rollout status "statefulset/$fixture" --timeout=360s
+if [[ $mode == singleton ]]; then
+  # A genuinely single-replica deployment should still recover automatically
+  # if its only PVC is present but Galera left the unsafe flag after a crash.
+  wait_cluster 0 1
+  sql 0 "INSERT INTO $cluster:pq (id, query, filters, tags) VALUES ($rule_id, 'singleton', '', '')"
+  sql 0 "SELECT id FROM pq WHERE id = $rule_id" | grep -qw "$rule_id"
+  node 0 supervisorctl stop quorum_recover
+  node 0 supervisorctl stop searchd
+  node 0 grep -Eq '^safe_to_bootstrap:[[:space:]]*1[[:space:]]*$' /var/lib/manticore/grastate.dat
+  # Simulate the flag left by a crash while keeping a deterministic on-disk rule.
+  node 0 sed -i -E 's/^safe_to_bootstrap:[[:space:]]*1[[:space:]]*$/safe_to_bootstrap: 0/' /var/lib/manticore/grastate.dat
+  node 0 grep -Eq '^safe_to_bootstrap:[[:space:]]*0[[:space:]]*$' /var/lib/manticore/grastate.dat
+  k wait --for=condition=Ready=false "pod/$fixture-0" --timeout=90s
+  output=$(node 0 timeout -k 5s 90s /usr/bin/php /etc/manticoresearch/replica.php 2>&1) || { printf '%s\n' "$output"; exit 1; }
+  printf '%s\n' "$output"
+  grep -Fq 'The only data replica of the cluster: start the cluster from local data (safe_to_bootstrap: 1)' <<< "$output"
+  wait_cluster 0 1
+  sql 0 "SELECT id FROM pq WHERE id = $rule_id" | grep -qw "$rule_id"
+  sql 0 "INSERT INTO $cluster:pq (id, query, filters, tags) VALUES (987654322, 'afterrecovery', '', '')"
+  sql 0 'SELECT id FROM pq WHERE id = 987654322' | grep -qw 987654322
+  echo 'PASS (singleton): only replica with the only data PVC recovered automatically'
+  exit 0
+fi
 for ordinal in 0 1 2; do wait_cluster "$ordinal" 3; done
 
 # Stop only pod-0's searchd; keep its local data and leave two healthy peers.
@@ -187,7 +213,7 @@ done
 # result. Establish either a non-primary SQL status or an explicit safe wait.
 logs=$(k logs "$fixture-0" -c manticore)
 printf '%s\n' "$logs"
-if grep -Fq 'The only pod of the cluster: start the cluster from local data (safe_to_bootstrap: 1)' <<< "$logs"; then
+if grep -Eq 'The only (pod|data replica) of the cluster: start the cluster from local data \(safe_to_bootstrap: 1\)' <<< "$logs"; then
   echo 'FAIL (single): pod-0 overrode the bootstrap guard despite retained peer PVCs' >&2
   exit 1
 fi
