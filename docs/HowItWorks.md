@@ -30,7 +30,9 @@ If none is reachable, the pod starts the cluster from its own data only when tha
 
 - Galera marked it `safe_to_bootstrap: 1` in `/var/lib/manticore/grastate.dat`, i.e. it left the cluster last.
   This can be any pod, so the StatefulSet starts its pods in parallel; the others wait and join it.
-- It is the only pod of the StatefulSet.
+- It is the only pod, the StatefulSet requests exactly one replica, and its data PVC is the only
+  replica data PVC of that StatefulSet. A PVC retained after scale-down or suspension may contain newer
+  data even when its pod does not exist. If Kubernetes cannot confirm these conditions, the pod waits.
 
 Otherwise the pod waits, rechecks every 5 seconds and sends a notification, without starting a second cluster
 from possibly stale data. If all pods were stopped at once (e.g. a node crash), Galera marks none of them as
