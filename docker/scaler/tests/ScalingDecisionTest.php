@@ -77,6 +77,22 @@ final class ScalingDecisionTest extends TestCase
         $this->assertNull(ScalingDecision::decide($this->report(['readyReplicas' => 2]))['scale']);
     }
 
+    public function testUnstableGroupKeepsBatchSize(): void
+    {
+        // A replica that just joined reports ownLag 0 (no partitions assigned yet): that must not
+        // shrink its batch, and the others' batch must not change while partitions move
+        foreach ([
+            ['groupStable' => false],
+            ['groupMembers' => 2, 'groupLag' => 90000],
+            ['readyReplicas' => 2],
+            ['rolloutInProgress' => true],
+        ] as $state) {
+            $decision = ScalingDecision::decide($this->report($state + ['ownLag' => 0]));
+            $this->assertNull($decision['batch'], json_encode($state));
+            $this->assertNull($decision['scale'], json_encode($state));
+        }
+    }
+
     public function testRolloutHoldsScaling(): void
     {
         // An old worker with no backlog during a rolling update must not scale the pipeline down

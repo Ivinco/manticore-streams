@@ -4,6 +4,11 @@ class Scaler
 {
     /* Default seconds between two replica changes; SCALE_DELAY env overrides it */
     const SCALE_DELAY = 900;
+    /*
+     * Earliest time of the next replica change, kept on the statefulset: the scaler runs several
+     * replicas behind one service, so a file in the pod would give each of them its own delay
+     */
+    const NEXT_SCALING_ANNOTATION = 'manticoresearch.com/next-scaling';
 
     private $lag;
     private $lastQueryProcessingTime = null;
@@ -16,6 +21,10 @@ class Scaler
     private $groupStable = null;
     private $readyReplicas = 0;
     private $rolloutInProgress = false;
+    private int $nextScaling = 0;
+    private ?array $annotations = null;
+    private string $resourceVersion = '';
+    private string $reason = '';
 
     private $maxBatchSize;
     private $minThreads = 1;
@@ -109,7 +118,14 @@ class Scaler
 
     public function check(): void
     {
-        if ($this->lag !== null) {
+        // Without batchSize in the response the worker falls back to half of the max batch,
+        // so answer with its current batch unless the decision below changes it
+        if ((int)$this->batchSize > 0) {
+            $this->response->batchSize = (int)$this->batchSize;
+        }
+
+        // A worker without assigned partitions (just started, or between rebalances) sends no lag
+        if ($this->lag !== null && $this->lag !== '') {
             $decision = ScalingDecision::decide([
                 'ownLag'                  => $this->lag,
                 'groupLag'                => $this->groupLag,
@@ -131,6 +147,7 @@ class Scaler
             $this->response->groupLag               = $this->groupLag;
             $this->response->docsPerSecond          = $this->docsPerSecond;
             $this->response->reason                 = $decision['reason'];
+            $this->reason                           = $decision['reason'];
 
             if ($decision['batch'] === 'inc') {
                 $this->increaseBatch();
@@ -202,9 +219,8 @@ class Scaler
         }
 
 
-        $canScaleFrom = $this->getNextScaling();
-        if ($canScaleFrom > time()) {
-            $this->log('Skipping scaling, because the scale delay is not exceeded yet');
+        if ($this->nextScaling > time()) {
+            $this->log('Skipping scaling of '.$this->label.', because the scale delay is not exceeded yet');
 
             return;
         }
@@ -212,21 +228,24 @@ class Scaler
         $this->response->threads = $this->threads;
 
         $host
-                 = "https://kubernetes.default.svc/apis/apps/v1/namespaces/$this->namespace/statefulsets/$this->releaseName-$this->label-pipeline/scale";
+            = "https://kubernetes.default.svc/apis/apps/v1/namespaces/$this->namespace/statefulsets/$this->releaseName-$this->label-pipeline";
+        $next = (string)(time() + $this->scaleDelay());
+        // The test makes the patch fail if another scaler replica changed the statefulset since it
+        // was read, so two replicas can't both scale on the same reports
         $content = [
-            [
-                "op"    => "replace",
-                "path"  => "/spec/replicas",
-                "value" => (int)$this->threads,
-            ],
+            ['op' => 'test', 'path' => '/metadata/resourceVersion', 'value' => $this->resourceVersion],
+            ['op' => 'replace', 'path' => '/spec/replicas', 'value' => (int)$this->threads],
+            $this->annotations === null
+                ? ['op' => 'add', 'path' => '/metadata/annotations', 'value' => [self::NEXT_SCALING_ANNOTATION => $next]]
+                : ['op' => 'add', 'path' => '/metadata/annotations/'.str_replace('/', '~1', self::NEXT_SCALING_ANNOTATION), 'value' => $next],
         ];
 
-        $this->log('Start scaling '.$host.' '.json_encode($content));
+        $this->log('Start scaling '.$host.' to '.(int)$this->threads.' replicas: '.$this->reason);
 
         $request = $this->curl->replaceRequest($host, json_encode($content));
-        $this->log('Scaling request '.json_encode($request));
-        $this->log('Scaling error '.json_encode($this->curl->getErrors()));
-        $this->setNextScaling();
+        if (($request['status'] ?? '') === Curl::STATUS_ERROR) {
+            $this->log('Scaling error '.json_encode($this->curl->getErrors()));
+        }
     }
 
     /**
@@ -239,7 +258,10 @@ class Scaler
         $request = $this->curl->get($host);
         $sts     = $request['result'] ?? [];
 
-        $this->threads       = (int)($sts['spec']['replicas'] ?? $sts['status']['replicas'] ?? 1);
+        $this->threads         = (int)($sts['spec']['replicas'] ?? $sts['status']['replicas'] ?? 1);
+        $this->resourceVersion = (string)($sts['metadata']['resourceVersion'] ?? '');
+        $this->annotations     = $sts['metadata']['annotations'] ?? null;
+        $this->nextScaling     = (int)($this->annotations[self::NEXT_SCALING_ANNOTATION] ?? 0);
         $this->readyReplicas = (int)($sts['status']['readyReplicas'] ?? 0);
 
         $status                  = $sts['status'] ?? [];
@@ -255,25 +277,6 @@ class Scaler
 
         return is_numeric($delay) && (int)$delay > 0 ? (int)$delay : self::SCALE_DELAY;
     }
-
-    private function setNextScaling()
-    {
-        file_put_contents(
-            DIRECTORY_SEPARATOR.'tmp'.DIRECTORY_SEPARATOR.$this->label.'.dat',
-            time() + $this->scaleDelay()
-        );
-    }
-
-    private function getNextScaling()
-    {
-        $file = DIRECTORY_SEPARATOR.'tmp'.DIRECTORY_SEPARATOR.$this->label.'.dat';
-        if ( ! file_exists($file)) {
-            return time();
-        }
-
-        return (int)file_get_contents($file);
-    }
-
 
     function log($message)
     {

@@ -64,6 +64,12 @@ final class ScalingDecision
 
         $hold = self::holdReason($in);
         if ($hold !== null) {
+            // During a rebalance, rollout or membership change the own lag describes partitions the
+            // worker is about to lose or hasn't got yet, so it says nothing about the right batch
+            // size either. A report without group state (old worker) still tunes its batch.
+            if (isset($in['groupLag'])) {
+                $result['batch'] = null;
+            }
             $result['reason'] = 'Hold scaling: '.$hold;
 
             return $result;

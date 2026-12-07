@@ -95,7 +95,9 @@ public class ScalingMetrics {
         Map<String, Object> metrics = new HashMap<>();
         metrics.put("minThreads", minThreads);
         metrics.put("maxThreads", maxThreads);
-        metrics.put("lag", lag);
+        if (lag != null) {
+            metrics.put("lag", lag);
+        }
         metrics.put("label", processLabel);
         metrics.put("lastQueryProcessingTime", lastQueryProcessingTime);
         metrics.put("batchSize", batchSize);
