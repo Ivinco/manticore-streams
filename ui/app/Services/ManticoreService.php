@@ -613,6 +613,7 @@ class ManticoreService extends BaseManticoreService
         foreach ($rules as $rule) {
             if ($newRule->getQuery() !== '') {
                 $rule->setQuery($newRule->getQuery());
+                $rule->getTags()->setOriginalQuery('');
 
                 $error = $this->rewriteUrlFields($rule);
                 if ($error !== null) {
@@ -1077,17 +1078,15 @@ class ManticoreService extends BaseManticoreService
      */
     private function rewriteUrlFields(Rule $rule): ?string
     {
-        if ($this->urlFields === null) {
-            $this->getFields();
+        $fields = $this->getFields();
+        if (empty($this->urlFields)) {
+            return null;
         }
 
-        $modified = false;
-        $fields = $this->getFields();
         $fieldNames = [];
         foreach ($fields as $field) {
             $fieldNames[] = preg_quote($field['Field'], '/');
         }
-
         $fieldNames[] = '\(';
 
         $explodedText = self::splitQueryByFieldMarkers($rule->getQuery(), $fieldNames);
@@ -1095,64 +1094,40 @@ class ManticoreService extends BaseManticoreService
             return 'Unable to parse query: ' . preg_last_error_msg();
         }
 
-        if (!empty($this->urlFields)) {
-            foreach ($this->urlFields as $field => $v) {
-                if (strpos($rule->getQuery(), "@$field ") !== false
-                    || preg_match(
-                        '/@\(.*?' . $field . '.*?\) ([^\s]*)/usi',
-                        $rule->getQuery()
-                    )
-                ) {
-                    $modified = true;
-                    foreach ($explodedText as $k => $value) {
-                        if ($value === "") {
-                            continue;
-                        }
-
-                        if (trim($value[1]) === '('
-                            && preg_match_all(
-                                '/\(.*?' . $field . '.*?\) (.*)/usi',
-                                $value,
-                                $matches
-                            )
-                        ) {
-                            preg_match('/\((.*?' . $field . '.*?)\)/', $value,
-                                $offsetMatches, PREG_OFFSET_CAPTURE);
-                            $matchStart = $offsetMatches[0][1];
-                            $matchEnd = $offsetMatches[0][1]
-                                + strlen($offsetMatches[0][0]);
-                            $foundMatch = substr($value, $matchStart + 1,
-                                $matchEnd - 3);
-                            $replaced = explode(',', $foundMatch);
-
-
-                            $replaced = array_map(static function ($row) {
-                                return trim($row);
-                            }, $replaced);
-
-                            $result = '';
-                            foreach ($replaced as $fieldName) {
-                                $result .= ' ' . $this->urlizeQuery($fieldName,
-                                        $matches[1][0]);
-                            }
-                            $explodedText[$k] = $result;
-                            continue;
-                        }
-
-                        if (strpos($value, $field) === 1) {
-                            // если совпало название поля с самого начала
-                            $query = substr($value, mb_strlen($field) + 1);
-
-                            $urlized = $this->urlizeQuery($field, $query);
-                            if ($urlized !== '') {
-                                $explodedText[$k] = $urlized;
-                            }
-                        }
-                    }
-                }
-            }
+        $urlFields = [];
+        foreach (array_keys($this->urlFields) as $name) {
+            $urlFields[strtolower($name)] = $name;
         }
 
+        $modified = false;
+        foreach ($explodedText as $k => $value) {
+            if (preg_match('/^@\(([^)]*)\)\s+(.*)$/us', $value, $matches)) {
+                $listed = array_map('trim', explode(',', $matches[1]));
+                $names = array_map('strtolower', $listed);
+                if (!array_intersect($names, array_keys($urlFields))) {
+                    continue;
+                }
+
+                // Preserve the existing expansion of field lists.
+                $result = '';
+                foreach ($listed as $name) {
+                    $result .= ' ' . $this->urlizeQuery($urlFields[strtolower($name)] ?? $name, $matches[2]);
+                }
+            } elseif (preg_match('/^@([^\s(]+)\s+(.*)$/us', $value, $matches)) {
+                $name = strtolower($matches[1]);
+                if (!isset($urlFields[$name])) {
+                    continue;
+                }
+                $result = $this->urlizeQuery($urlFields[$name], $matches[2]);
+            } else {
+                continue;
+            }
+
+            if (trim($result) !== '') {
+                $explodedText[$k] = $result;
+                $modified = true;
+            }
+        }
 
         if ($modified) {
             foreach ($explodedText as $k => $value) {

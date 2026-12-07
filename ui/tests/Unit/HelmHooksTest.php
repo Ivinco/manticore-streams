@@ -45,7 +45,7 @@ class HelmHooksTest extends TestCase
         $streamsCount = Streams::count();
         $this->mockCurl(function (MockInterface $mock) use ($streamsCount){
 
-            $mock->shouldReceive('sendFile')->times($streamsCount * 2)->andReturn(['status' => CurlService::STATUS_SUCCESS, 'result' => []]);
+            $mock->shouldReceive('sendFile')->times($streamsCount * 3)->andReturn(['status' => CurlService::STATUS_SUCCESS, 'result' => []]);
         });
 
 

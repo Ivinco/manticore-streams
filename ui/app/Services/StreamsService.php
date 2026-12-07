@@ -159,6 +159,10 @@ class StreamsService
         if ($existedResource['status'] === CurlService::STATUS_SUCCESS) {
             $existedResource = $existedResource['result'];
 
+            if ($this->isImmutableSpecChanged($existedResource, $yaml)) {
+                return $this->recreateStatefulSet($url, $yaml);
+            }
+
             $existedResource = array_merge($existedResource, $yaml);
             $result = $this->kubeService->replaceRequest($url, $this->emitYaml($existedResource));
 
@@ -174,6 +178,75 @@ class StreamsService
         $this->errors[] = $this->kubeService->getError();
 
         return false;
+    }
+
+    /**
+     * spec.serviceName and spec.podManagementPolicy of a statefulset are immutable, so a replace
+     * can't change them (pipelines created before the replication service was split from the client
+     * one and before their pods started in parallel)
+     */
+    protected function isImmutableSpecChanged(array $existed, array $new): bool
+    {
+        if (($existed['kind'] ?? '') !== 'StatefulSet') {
+            return false;
+        }
+        foreach (['serviceName', 'podManagementPolicy'] as $field) {
+            // podManagementPolicy defaults to OrderedReady
+            $old = $existed['spec'][$field] ?? ($field === 'podManagementPolicy' ? 'OrderedReady' : null);
+            if (isset($new['spec'][$field]) && $old !== $new['spec'][$field]) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    protected function sleep(int $seconds): void
+    {
+        sleep($seconds);
+    }
+
+    /**
+     * Deletes the statefulset but keeps its pods and volumes (orphan), then creates it again:
+     * the new statefulset adopts the running pods and replaces them one by one (rolling update),
+     * so the pipeline keeps working and keeps its data
+     */
+    protected function recreateStatefulSet(string $url, array $yaml): bool
+    {
+        $result = $this->kubeService->remove($url.'?propagationPolicy=Orphan');
+        if ($result['status'] === CurlService::STATUS_ERROR) {
+            $this->errors[] = $this->kubeService->getError();
+
+            return false;
+        }
+
+        // The garbage collector removes the orphan finalizer before the object is gone. Only a 404
+        // confirms the deletion: any other error (e.g. a temporary 500) says nothing, so check again
+        $deleted = false;
+        for ($i = 0; $i < 60; $i++) {
+            $result = $this->kubeService->get($url);
+            if ($result['status'] === CurlService::STATUS_ERROR
+                && strpos($result['message'] ?? '', 'Status = 404') !== false
+            ) {
+                $deleted = true;
+                break;
+            }
+            $this->sleep(1);
+        }
+        if ( ! $deleted) {
+            $this->errors[] = "Statefulset $url was not deleted in time, not creating it again";
+
+            return false;
+        }
+
+        $result = $this->kubeService->sendFile(substr($url, 0, strrpos($url, '/')), $this->emitYaml($yaml));
+        if ($result['status'] === CurlService::STATUS_ERROR) {
+            $this->errors[] = $this->kubeService->getError();
+
+            return false;
+        }
+
+        return true;
     }
 
     public function removeStream(): array
