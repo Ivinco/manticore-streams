@@ -107,6 +107,103 @@ class StreamsApiClient extends ApiClient
     {
         throw new RuntimeException('Kubernetes API request failed');
     }
+
+    /**
+     * Confirm that this pod is the only intended replica and has the only
+     * existing data PVC of its StatefulSet. Scaled-down replicas keep their
+     * claims, so an empty peer pod list alone is not sufficient.
+     */
+    public function isOnlyDataReplica(array $pod, string $hostname): bool
+    {
+        if (($pod['metadata']['name'] ?? null) !== $hostname
+            || isset($pod['metadata']['deletionTimestamp'])
+        ) {
+            return false;
+        }
+
+        $owner = null;
+        foreach ($pod['metadata']['ownerReferences'] ?? [] as $reference) {
+            if (($reference['controller'] ?? false) === true
+                && ($reference['kind'] ?? '') === 'StatefulSet'
+                && ($reference['apiVersion'] ?? '') === 'apps/v1'
+            ) {
+                $owner = $reference;
+                break;
+            }
+        }
+        if (empty($owner['name']) || empty($owner['uid']) || $hostname !== $owner['name'].'-0') {
+            return false;
+        }
+
+        $claimName = 'data-'.$hostname;
+        $hasDataClaim = false;
+        foreach ($pod['spec']['volumes'] ?? [] as $volume) {
+            if (($volume['name'] ?? '') === 'data'
+                && ($volume['persistentVolumeClaim']['claimName'] ?? '') === $claimName
+            ) {
+                $hasDataClaim = true;
+                break;
+            }
+        }
+        if ( ! $hasDataClaim) {
+            return false;
+        }
+
+        $statefulSet = $this->readNamespacedResource('apis/apps/v1', 'statefulsets/'.rawurlencode($owner['name']));
+        if (($statefulSet['metadata']['uid'] ?? null) !== $owner['uid']
+            || isset($statefulSet['metadata']['deletionTimestamp'])
+            || ($statefulSet['spec']['replicas'] ?? null) !== 1
+        ) {
+            return false;
+        }
+
+        // Do not filter by labels: older or manually restored PVCs may have
+        // different labels. StatefulSet claim names identify replica storage.
+        $list = $this->readNamespacedResource('api/v1', 'persistentvolumeclaims');
+        if ( ! is_array($list['items'] ?? null) || ! empty($list['metadata']['continue'])) {
+            return false;
+        }
+        $pattern = '/^'.preg_quote('data-'.$owner['name'].'-', '/').'[0-9]+$/D';
+        $hasOwnClaim = false;
+        foreach ($list['items'] as $claim) {
+            $name = $claim['metadata']['name'] ?? null;
+            if ( ! is_string($name)) {
+                return false;
+            }
+            if (preg_match($pattern, $name) !== 1) {
+                continue;
+            }
+            if ($name !== $claimName
+                || isset($claim['metadata']['deletionTimestamp'])
+                || ($claim['status']['phase'] ?? '') !== 'Bound'
+            ) {
+                return false;
+            }
+            $hasOwnClaim = true;
+        }
+
+        return $hasOwnClaim;
+    }
+
+    private function readNamespacedResource(string $apiVersion, string $resource): array
+    {
+        // The library's generic get() does not supply service-account credentials.
+        // Reuse its HTTP client and the mounted Kubernetes credentials.
+        $namespace = trim((string)$this->getNamespace());
+        $token = trim((string)$this->getBearer());
+        if ($namespace === '' || $token === '') {
+            throw new RuntimeException('missing Kubernetes service account credentials');
+        }
+        $url = 'https://kubernetes.default.svc/'.$apiVersion.'/namespaces/'.rawurlencode($namespace).'/'.$resource;
+        $response = $this->httpClient->request('GET', $url, [
+            'verify' => '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt',
+            'headers' => ['Authorization' => 'Bearer '.$token, 'Accept' => 'application/json'],
+            'connect_timeout' => 3,
+            'timeout' => 5,
+        ]);
+
+        return json_decode($response->getBody()->getContents(), true, 512, JSON_THROW_ON_ERROR);
+    }
 }
 
 /** Whether the manticore container of the pod passes its readiness probe (synced in a primary cluster) */
@@ -143,8 +240,9 @@ function isSafeToBootstrap(): bool
  * may do it without losing data:
  * - Galera marked it safe_to_bootstrap: 1, i.e. it left the cluster last. Any pod can be that node,
  *   which is why the statefulset starts its pods in parallel. The others wait and then join it;
- * - it is the only pod of the statefulset: no other node can have newer data, so safe_to_bootstrap: 1
- *   is set here (after a crash Galera leaves 0 even on a single node).
+ * - it is the only pod, the statefulset wants exactly one replica and no other data PVC of the
+ *   statefulset exists (after a crash Galera leaves 0 even on a single node). An absent pod may
+ *   still have a retained PVC with newer data, so the pod count alone is not sufficient.
  * Otherwise another node may have newer data, or may be running but not reachable (e.g. a DNS
  * failure; a NotReady pod may still run the cluster), and a second cluster started from this node's
  * data would mean a split brain and lost writes. So the node waits and checks again, without starting
@@ -154,7 +252,7 @@ function isSafeToBootstrap(): bool
  */
 function refreshClusterNodes(
     StreamsClusterJson $manticoreJson,
-    ApiClient $api,
+    StreamsApiClient $api,
     array $labels,
     string $hostname,
     $hostAppend,
@@ -162,9 +260,24 @@ function refreshClusterNodes(
     $pipeline,
     $notification
 ): void {
+    // The library supplies a synthetic existing-cluster configuration in DEV,
+    // even on the first start when grastate.dat does not exist. Preserve the
+    // standalone startup path; the Kubernetes safety checks do not apply here.
+    if (defined('DEV') && DEV === true) {
+        if (is_writable(GRASTATE)) {
+            $grastate = (string)file_get_contents(GRASTATE);
+            file_put_contents(GRASTATE,
+                preg_replace('/^safe_to_bootstrap:\\s*0\\s*$/m', 'safe_to_bootstrap: 1', $grastate));
+        }
+        $manticoreJson->setNodes([]);
+
+        return;
+    }
+
     $notified = false;
     while (true) {
         $pods         = [];
+        $ownPod       = null;
         $ownSubdomain = null;
         if ( ! (defined('DEV') && DEV === true)) {
             try {
@@ -175,6 +288,7 @@ function refreshClusterNodes(
                 foreach ($list['items'] as $pod) {
                     $name = $pod['metadata']['name'] ?? '';
                     if ($name === $hostname) {
+                        $ownPod = $pod;
                         $ownSubdomain = $pod['spec']['subdomain'] ?? null;
                     } elseif ($name !== '') {
                         $pods[$name] = $pod;
@@ -217,17 +331,30 @@ function refreshClusterNodes(
         }
 
         if ($pods === []) {
-            if (is_writable(GRASTATE)) {
-                $grastate = (string)file_get_contents(GRASTATE);
-                file_put_contents(GRASTATE,
-                    preg_replace('/^safe_to_bootstrap:\s*0\s*$/m', 'safe_to_bootstrap: 1', $grastate));
-                Analog::log("The only pod of the cluster: start the cluster from local data (safe_to_bootstrap: 1)");
+            try {
+                $onlyReplica = $ownPod !== null && $api->isOnlyDataReplica($ownPod, $hostname);
+            } catch (Throwable $exception) {
+                // An API failure cannot establish that no other replica has data.
+                waitBeforeBootstrap("can't verify the StatefulSet and its data PVCs", $hostname, $pipeline,
+                    $notification, $notified);
+                continue;
             }
-            break;
+
+            if ($onlyReplica && is_writable(GRASTATE)) {
+                $grastate = (string)file_get_contents(GRASTATE);
+                $updated = preg_replace('/^safe_to_bootstrap:\s*0\s*$/m', 'safe_to_bootstrap: 1', $grastate, -1, $count);
+                if ($count === 1 && file_put_contents(GRASTATE, $updated) !== false && isSafeToBootstrap()) {
+                    Analog::log("The only data replica of the cluster: start the cluster from local data (safe_to_bootstrap: 1)");
+                    break;
+                }
+            }
         }
 
-        waitBeforeBootstrap('this node may have stale data (safe_to_bootstrap: 0) and pods '.implode(', ', array_keys($pods))
-            .' exist; the node that left the cluster last starts it. If all nodes stopped at once, set'
+        $reason = $pods === []
+            ? 'cannot confirm that this is the only data replica (other replica PVCs may exist)'
+            : 'pods '.implode(', ', array_keys($pods)).' exist';
+        waitBeforeBootstrap('this node may have stale data (safe_to_bootstrap: 0); '.$reason
+            .'; the node that left the cluster last starts it. If all nodes stopped at once, set'
             .' safe_to_bootstrap: 1 in '.GRASTATE.' on the node with the newest data',
             $hostname, $pipeline, $notification, $notified);
     }

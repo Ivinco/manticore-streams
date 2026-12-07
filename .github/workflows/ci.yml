@@ -295,6 +295,7 @@ jobs:
         if: github.event_name != 'pull_request' || needs.changes.outputs.relevant == 'true'
         run: bash .github/scripts/k8s/publish-kafka-fixture.sh
       - name: Verify Kafka processing result
+        id: kafka_processing
         if: github.event_name != 'pull_request' || needs.changes.outputs.relevant == 'true'
         run: bash .github/scripts/k8s/verify-kafka-processing.sh
       - name: Verify client Service excludes NotReady pods
@@ -304,6 +305,21 @@ jobs:
       - name: Verify safe cluster recovery with unreachable peers
         if: ${{ !cancelled() && (steps.pipeline_readiness.outcome == 'success' || steps.pipeline_readiness.outcome == 'failure') }}
         run: bash .github/scripts/k8s/verify-safe-cluster-recovery.sh
+      - name: Verify safe cluster recovery with unreachable NotReady peers
+        if: ${{ !cancelled() && (steps.pipeline_readiness.outcome == 'success' || steps.pipeline_readiness.outcome == 'failure') }}
+        run: bash .github/scripts/k8s/verify-safe-cluster-recovery.sh notready
+      - name: Verify safe cluster recovery after an out-of-order full shutdown
+        if: ${{ !cancelled() && (steps.pipeline_readiness.outcome == 'success' || steps.pipeline_readiness.outcome == 'failure') }}
+        run: bash .github/scripts/k8s/verify-safe-cluster-recovery.sh stopped
+      - name: Verify safe bootstrap with retained peer PVCs
+        if: ${{ !cancelled() && steps.kafka_processing.outcome == 'success' }}
+        run: bash .github/scripts/k8s/verify-retained-replica-data.sh single
+      - name: Verify recovery from the last stopped non-zero replica
+        if: ${{ !cancelled() && steps.kafka_processing.outcome == 'success' }}
+        run: bash .github/scripts/k8s/verify-retained-replica-data.sh last
+      - name: Verify automatic recovery of a true singleton with only one data PVC
+        if: ${{ !cancelled() && steps.kafka_processing.outcome == 'success' }}
+        run: bash .github/scripts/k8s/verify-retained-replica-data.sh singleton
       - name: Collect diagnostics
         if: always() && (github.event_name != 'pull_request' || needs.changes.outputs.relevant == 'true')
         run: bash .github/scripts/k8s/collect-diagnostics.sh artifacts/k8s
