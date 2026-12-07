@@ -132,4 +132,15 @@ final class ScalingDecisionTest extends TestCase
 
         $this->assertSame('up', $decision['scale']);
     }
+
+    public function testRemovedReplicaClaim(): void
+    {
+        $this->assertSame('data-ms-m585-pipeline-1', ScalingDecision::removedReplicaClaim('ms-m585-pipeline', 2, 1));
+        $this->assertSame('data-ms-m1-pipeline-3', ScalingDecision::removedReplicaClaim('ms-m1-pipeline', 4, 3));
+        // pod-0 always keeps its data, scale-ups and jumps by more than one replica delete nothing
+        $this->assertNull(ScalingDecision::removedReplicaClaim('ms-m1-pipeline', 1, 0));
+        $this->assertNull(ScalingDecision::removedReplicaClaim('ms-m1-pipeline', 1, 2));
+        $this->assertNull(ScalingDecision::removedReplicaClaim('ms-m1-pipeline', 3, 1));
+        $this->assertNull(ScalingDecision::removedReplicaClaim('ms-m1-pipeline', 2, 2));
+    }
 }

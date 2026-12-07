@@ -204,10 +204,10 @@ class Scaler
 
             return;
         }
-        $this->scale();
+        $this->scale($this->threads + 1);
     }
 
-    private function scale()
+    private function scale(?int $from = null)
     {
         $skipScaling = getenv("SKIP_SCALING");
         if ( ! empty($skipScaling) && (int)$skipScaling === 1) {
@@ -245,6 +245,33 @@ class Scaler
         $request = $this->curl->replaceRequest($host, json_encode($content));
         if (($request['status'] ?? '') === Curl::STATUS_ERROR) {
             $this->log('Scaling error '.json_encode($this->curl->getErrors()));
+
+            return;
+        }
+
+        if ($from !== null) {
+            $this->deleteRemovedReplicaClaim($from);
+        }
+    }
+
+    /**
+     * Only the scaler's own scale-down deletes a claim: a manual scale to 0 or a deleted statefulset
+     * keeps all data. The claim is in use until its pod is gone, Kubernetes removes it after that.
+     */
+    private function deleteRemovedReplicaClaim(int $from): void
+    {
+        $claim = ScalingDecision::removedReplicaClaim("$this->releaseName-$this->label-pipeline", $from, (int)$this->threads);
+        if ($claim === null) {
+            return;
+        }
+
+        $request = $this->curl->delete(
+            "https://kubernetes.default.svc/api/v1/namespaces/$this->namespace/persistentvolumeclaims/$claim"
+        );
+        if (($request['status'] ?? '') === Curl::STATUS_ERROR) {
+            $this->log('Failed to delete the claim '.$claim.' of the removed replica: '.json_encode($this->curl->getErrors()));
+        } else {
+            $this->log('Deleted the claim '.$claim.' of the removed replica');
         }
     }
 
