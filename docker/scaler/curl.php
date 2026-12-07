@@ -57,6 +57,19 @@ class Curl
     }
 
 
+    public function delete($url)
+    {
+        return $this->curlRequest([
+            CURLOPT_URL => $url,
+            CURLOPT_CUSTOMREQUEST => "DELETE",
+            CURLOPT_HTTPHEADER => [
+                'Authorization: Bearer ' . $this->bearer,
+                'Accept: application/json'
+            ]
+        ]);
+    }
+
+
     public function getErrors()
     {
         return $this->errors;

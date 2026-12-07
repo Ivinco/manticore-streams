@@ -50,7 +50,7 @@ Parameter | Description | Default
 ### Scaler section
 Parameter | Description | Default
 --------- | ----------- | -------
-`scaler.scaleDelay` | Seconds between two replica changes of a pipeline | `900`
+`scaler.scaleDelay` | Seconds between two replica changes of a pipeline (shared by all scaler replicas: the next allowed time is the `manticoresearch.com/next-scaling` annotation of the pipeline StatefulSet) | `900`
 `scaler.image.repository` | Scaler image url | `ghcr.io/ivinco/manticore-streams/scaler`
 `scaler.image.imagePullPolicy` | Scaler image pull policy | `IfNotPresent`
 `scaler.service.port` | Scaler service port | `80`

@@ -43,6 +43,21 @@ final class ScalingDecision
      * @return array ['scale' => 'up'|'down'|null, 'batch' => 'inc'|'dec'|null, 'reason' => string,
      *                'lagProcessingTime' => float, 'groupLagProcessingTime' => float|null]
      */
+    /**
+     * The data PVC to delete after the scaler took a pipeline from $from to $to replicas: the claim of
+     * the removed replica, whose data goes stale as soon as the remaining ones take new writes. A kept
+     * claim stops a lone pod-0 from proving it is the only data replica, so it can't restart the cluster
+     * after a crash; a replica added later gets the data via SST. Only one step down, never pod-0.
+     */
+    public static function removedReplicaClaim(string $statefulSet, int $from, int $to): ?string
+    {
+        if ($to < 1 || $to !== $from - 1) {
+            return null;
+        }
+
+        return 'data-'.$statefulSet.'-'.$to;
+    }
+
     public static function decide(array $in): array
     {
         $ownTime = self::lagTime($in['ownLag'], $in['docsPerSecond']);
@@ -64,6 +79,12 @@ final class ScalingDecision
 
         $hold = self::holdReason($in);
         if ($hold !== null) {
+            // During a rebalance, rollout or membership change the own lag describes partitions the
+            // worker is about to lose or hasn't got yet, so it says nothing about the right batch
+            // size either. A report without group state (old worker) still tunes its batch.
+            if (isset($in['groupLag'])) {
+                $result['batch'] = null;
+            }
             $result['reason'] = 'Hold scaling: '.$hold;
 
             return $result;
