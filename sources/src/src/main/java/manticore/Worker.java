@@ -276,7 +276,9 @@ public class Worker {
             PrometheusCollector.getInstance().set(PrometheusCollector.KAFKA_LAG, consumerLAG);
             PrometheusCollector.getInstance().set(PrometheusCollector.KAFKA_OFFSET, consumerOffset);
 
-            scalingMetrics.setLag(consumerLAG);
+            // No partitions assigned yet (just started, or between rebalances): the own lag is
+            // unknown, not 0. Reporting 0 would shrink the batch and look like a drained backlog.
+            scalingMetrics.setLag(partitionSet.isEmpty() ? null : consumerLAG);
 
             HashMap<String, Number> values = new HashMap<>();
             values.put(instanceLabel, scalingMetrics.getDocsPerSecond());

@@ -220,4 +220,16 @@ class ScalingMetricsTest {
         assertFalse(fields.containsKey("groupMembers"));
         assertFalse(fields.containsKey("groupStable"));
     }
+
+    @Test
+    void testSendMetrics_NoLagWithoutAssignedPartitions() {
+        // A worker that has no partitions yet doesn't know its lag; 0 would look like a drained backlog
+        scalingMetrics.setLag(null);
+        scalingMetrics.setGroupState(new GroupState(90000L, 2, true));
+
+        Map<String, Object> fields = sentFields();
+
+        assertFalse(fields.containsKey("lag"), "Unknown own lag must not be sent as a value");
+        assertEquals(90000L, fields.get("groupLag"));
+    }
 }
