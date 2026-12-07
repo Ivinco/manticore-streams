@@ -21,3 +21,12 @@ By analyzing the load, the Manticore can [increase or decrease](ReadyToWork/Admi
 of its instances to speed up processing or save resources.
 
 ![Work model](./work_model.jpg)
+
+## Pipeline data on scale-down
+
+The pods of a pipeline StatefulSet keep their Manticore data on PVCs. When the scaler removes a replica, its
+PVC is deleted too (`persistentVolumeClaimRetentionPolicy.whenScaled: Delete`): the removed node's data is
+outdated as soon as the remaining nodes take new writes, and a replica added later gets the data from the
+cluster via SST. Deleting the StatefulSet itself keeps the PVCs (`whenDeleted: Retain`). PVCs left by
+scale-downs before this policy was set stay until deleted by hand: `data-<statefulset>-<N>` with `N` ≥ the
+replica count.

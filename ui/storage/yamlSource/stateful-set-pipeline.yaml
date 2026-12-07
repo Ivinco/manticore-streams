@@ -17,6 +17,12 @@ spec:
     matchLabels:
       name:  m{{ STREAM_ID }}-pipeline
   serviceName: m{{ STREAM_ID }}-pipeline
+  # A replica removed by a scale-down leaves the cluster, and its data is outdated as soon as the
+  # others take new writes. Keeping its PVC only leaves stale data behind (and a later replica with
+  # that ordinal would start from it); a replica added later gets the data via SST.
+  persistentVolumeClaimRetentionPolicy:
+    whenScaled: Delete
+    whenDeleted: Retain
   template:
     metadata:
       labels:

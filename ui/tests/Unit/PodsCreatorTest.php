@@ -190,6 +190,11 @@ class PodsCreatorTest extends TestCase
         self::assertArrayHasKey('spec', $yamlContent, 'Should have spec section');
         self::assertArrayHasKey('template', $yamlContent['spec'], 'Should have template in spec');
         self::assertArrayHasKey('spec', $yamlContent['spec']['template'], 'Should have spec in template');
+        self::assertEquals(
+            ['whenScaled' => 'Delete', 'whenDeleted' => 'Retain'],
+            $yamlContent['spec']['persistentVolumeClaimRetentionPolicy'],
+            'A scale-down must delete the PVC of the removed replica, deleting the statefulset must keep the data'
+        );
 
         // Check containers
         $containers = $yamlContent['spec']['template']['spec']['containers'];
