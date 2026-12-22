@@ -253,8 +253,8 @@ class ManticoreServiceTest extends TestCase
             [
                 // every excluded host gets its own negated group: one shared
                 // group would only exclude documents matching all the hosts
-                'search query @merged -x.com -twitter.com',
-                'search query  -(@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 9a4323a3426983ab24744f3fdbd15200) '.
+                'multiexclusion @merged -x.com -twitter.com',
+                'multiexclusion  -(@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 9a4323a3426983ab24744f3fdbd15200) '.
                 '-(@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 7905d1c4e12c54933a44d19fcd5f9356)',
             ],
             [
