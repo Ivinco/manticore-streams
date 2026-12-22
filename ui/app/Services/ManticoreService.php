@@ -1307,14 +1307,10 @@ class ManticoreService extends BaseManticoreService
             $results = implode(" ", $queryResults);
         }
 
-        // find stopwords
-        foreach ($stopwords as $k => $v) {
-            $stopwords[$k] = $this->urlize($fieldName, $v);
-        }
-
-
-        if ( ! empty($stopwords)) {
-            $results .= " -(".implode(" ", $stopwords).")";
+        // Negate every excluded URL on its own: "-(a b)" is NOT (a AND b), which
+        // only drops a document matching all of them at once, i.e. none.
+        foreach ($stopwords as $v) {
+            $results .= " -(".$this->urlize($fieldName, $v).")";
         }
 
         return $results;

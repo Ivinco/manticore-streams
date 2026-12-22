@@ -251,6 +251,19 @@ class ManticoreServiceTest extends TestCase
                 '1d5920f4b44b27a802bd77c4f0536f5a be5cab0695415d9363d18ad1345c73eb)',
             ],
             [
+                // every excluded host gets its own negated group: one shared
+                // group would only exclude documents matching all the hosts
+                'multiexclusion @merged -x.com -twitter.com',
+                'multiexclusion  -(@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 9a4323a3426983ab24744f3fdbd15200) '.
+                '-(@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 7905d1c4e12c54933a44d19fcd5f9356)',
+            ],
+            [
+                '@merged manticoresearch.com -x.com -twitter.com',
+                '@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 ed0bd936751e99c169b7f662e46ce192 '.
+                '-(@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 9a4323a3426983ab24744f3fdbd15200) '.
+                '-(@merged_host_path 4d236d9a2d102c5fe6ad1c50da4bec50 7905d1c4e12c54933a44d19fcd5f9356)',
+            ],
+            [
                 // a url field name inside the leading parentheses is plain
                 // text, not a "@(field) query" list: mixed case used to crash
                 // with "Undefined array key 0"...
