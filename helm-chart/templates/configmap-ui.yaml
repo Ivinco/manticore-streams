@@ -29,6 +29,7 @@ data:
         "inactivityThreshold": {{ .Values.worker.inactivityThreshold }},
         "loglevel": "{{ .Values.worker.loglevel }}",
         "skipExceededMessages": {{ .Values.worker.skipExceededMessages }},
+        "maxRamPercentage": {{ .Values.worker.maxRamPercentage | default 65 }},
         "image": {
           "repository": "{{ .Values.worker.image.repository }}",
           "tag": "{{ .Values.worker.image.tag | default .Chart.AppVersion}}",

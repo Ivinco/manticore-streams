@@ -212,6 +212,9 @@ class PodsCreatorTest extends TestCase
         self::assertContains('KAFKA_INPUT_HOST', $envVars, 'Should have KAFKA_INPUT_HOST env var');
         self::assertContains('KAFKA_INPUT_TOPIC', $envVars, 'Should have KAFKA_INPUT_TOPIC env var');
         self::assertContains('LABEL', $envVars, 'Should have LABEL env var');
+
+        $envValues = array_column($workerContainer['env'], 'value', 'name');
+        self::assertEquals('65', $envValues['MAX_RAM_PERCENTAGE'] ?? null, 'Heap share should come from the config');
     }
 
     public function testMakeContext(): void

@@ -311,6 +311,8 @@ worker:
   skipExceededMessages: true
   inactivityThreshold: 180
   loglevel: INFO
+  # Share of the worker memory limit that the JVM heap can use, in percent
+  maxRamPercentage: 65
   resources:
     requests:
       cpu: "2"
