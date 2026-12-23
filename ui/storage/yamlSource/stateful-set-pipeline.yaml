@@ -143,6 +143,8 @@ spec:
             value: "{{ Values.worker.loglevel }}"
           - name: SKIP_EXCEEDED_MESSAGES
             value: "{{ Values.worker.skipExceededMessages }}"
+          - name: MAX_RAM_PERCENTAGE
+            value: "{{ Values.worker.maxRamPercentage }}"
           - name: SCALER_HOST
             value: {{ FULLNAME }}-scaler-service
           - name: KAFKA_INPUT_HOST

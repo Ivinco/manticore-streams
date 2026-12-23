@@ -20,6 +20,7 @@
         "inactivityThreshold": 180,
         "loglevel": "WARN",
         "skipExceededMessages": true,
+        "maxRamPercentage": 65,
         "image": {
             "repository": "ghcr.io/manticoresoftware/streams/worker",
             "tag": "dev",
