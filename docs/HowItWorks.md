@@ -22,6 +22,14 @@ of its instances to speed up processing or save resources.
 
 ![Work model](./work_model.jpg)
 
+## Pipeline data on scale-down
+
+When the scaler removes a replica of a pipeline, it deletes that replica's data PVC (`data-<statefulset>-<N>`):
+the replica has left the cluster, so its data is outdated as soon as the remaining pods take new writes, and a
+replica added later gets the data via SST. A kept PVC would only make a lone pod-0 unable to tell that it holds
+the only copy of the data. A manual scale-down or a deleted StatefulSet keeps all PVCs. PVCs left by scale-downs
+of older scaler versions stay until deleted by hand: `data-<statefulset>-<N>` with `N` ≥ the replica count.
+
 ## Pipeline cluster recovery
 
 The Manticore nodes of a pipeline (the pods of its StatefulSet) form a replication cluster. When a pod starts,
@@ -33,10 +41,6 @@ If none is reachable, the pod starts the cluster from its own data only when tha
 - It is the only pod, the StatefulSet requests exactly one replica, and its data PVC is the only
   replica data PVC of that StatefulSet. A PVC retained after scale-down or suspension may contain newer
   data even when its pod does not exist. If Kubernetes cannot confirm these conditions, the pod waits.
-  When the scaler removes a replica, it deletes that replica's data PVC (`data-<statefulset>-<N>`): its data
-  goes stale as soon as the remaining pods take new writes, and a replica added later gets the data via SST.
-  A manual scale-down or a deleted StatefulSet keeps all PVCs. PVCs left by scale-downs of older scaler
-  versions stay until deleted by hand: `data-<statefulset>-<N>` with `N` ≥ the replica count.
 
 Otherwise the pod waits, rechecks every 5 seconds and sends a notification, without starting a second cluster
 from possibly stale data. If all pods were stopped at once (e.g. a node crash), Galera marks none of them as

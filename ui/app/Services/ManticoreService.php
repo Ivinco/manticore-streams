@@ -613,6 +613,7 @@ class ManticoreService extends BaseManticoreService
         foreach ($rules as $rule) {
             if ($newRule->getQuery() !== '') {
                 $rule->setQuery($newRule->getQuery());
+                $rule->getTags()->setOriginalQuery('');
 
                 $error = $this->rewriteUrlFields($rule);
                 if ($error !== null) {
@@ -1077,17 +1078,15 @@ class ManticoreService extends BaseManticoreService
      */
     private function rewriteUrlFields(Rule $rule): ?string
     {
-        if ($this->urlFields === null) {
-            $this->getFields();
+        $fields = $this->getFields();
+        if (empty($this->urlFields)) {
+            return null;
         }
 
-        $modified = false;
-        $fields = $this->getFields();
         $fieldNames = [];
         foreach ($fields as $field) {
             $fieldNames[] = preg_quote($field['Field'], '/');
         }
-
         $fieldNames[] = '\(';
 
         $explodedText = self::splitQueryByFieldMarkers($rule->getQuery(), $fieldNames);
@@ -1095,67 +1094,40 @@ class ManticoreService extends BaseManticoreService
             return 'Unable to parse query: ' . preg_last_error_msg();
         }
 
-        if (!empty($this->urlFields)) {
-            foreach ($this->urlFields as $field => $v) {
-                if (strpos($rule->getQuery(), "@$field ") !== false
-                    || preg_match(
-                        '/@\(.*?' . $field . '.*?\) ([^\s]*)/usi',
-                        $rule->getQuery()
-                    )
-                ) {
-                    $modified = true;
-                    foreach ($explodedText as $k => $value) {
-                        if ($value === "") {
-                            continue;
-                        }
-
-                        // Only a chunk that starts with a field list
-                        // "@(f1, f2) query" names fields. The first chunk
-                        // holds whatever precedes the first marker and may
-                        // start with "(" too, e.g. '(("Name" | "AmateurLeader"))';
-                        // matching the field name anywhere inside parentheses
-                        // (case-insensitively, as before) mistook such text
-                        // for a field list: a mixed-case hit ("urL") crashed on
-                        // an empty offset match ("Undefined array key 0"),
-                        // a lowercase one ("curly") rewrote the text as a URL.
-                        if (preg_match('/^@\(([^)]*)\) (.*)$/us', $value, $listMatch)) {
-                            $listed = array_map(static function ($row) {
-                                return trim($row);
-                            }, explode(',', $listMatch[1]));
-
-                            $isListed = false;
-                            foreach ($listed as $fieldName) {
-                                if (strcasecmp($fieldName, $field) === 0) {
-                                    $isListed = true;
-                                    break;
-                                }
-                            }
-
-                            if ($isListed) {
-                                $result = '';
-                                foreach ($listed as $fieldName) {
-                                    $result .= ' ' . $this->urlizeQuery($fieldName,
-                                            $listMatch[2]);
-                                }
-                                $explodedText[$k] = $result;
-                                continue;
-                            }
-                        }
-
-                        if ($value[0] === '@' && strpos($value, $field) === 1) {
-                            // если совпало название поля с самого начала
-                            $query = substr($value, mb_strlen($field) + 1);
-
-                            $urlized = $this->urlizeQuery($field, $query);
-                            if ($urlized !== '') {
-                                $explodedText[$k] = $urlized;
-                            }
-                        }
-                    }
-                }
-            }
+        $urlFields = [];
+        foreach (array_keys($this->urlFields) as $name) {
+            $urlFields[strtolower($name)] = $name;
         }
 
+        $modified = false;
+        foreach ($explodedText as $k => $value) {
+            if (preg_match('/^@\(([^)]*)\)\s+(.*)$/us', $value, $matches)) {
+                $listed = array_map('trim', explode(',', $matches[1]));
+                $names = array_map('strtolower', $listed);
+                if (!array_intersect($names, array_keys($urlFields))) {
+                    continue;
+                }
+
+                // Preserve the existing expansion of field lists.
+                $result = '';
+                foreach ($listed as $name) {
+                    $result .= ' ' . $this->urlizeQuery($urlFields[strtolower($name)] ?? $name, $matches[2]);
+                }
+            } elseif (preg_match('/^@([^\s(]+)\s+(.*)$/us', $value, $matches)) {
+                $name = strtolower($matches[1]);
+                if (!isset($urlFields[$name])) {
+                    continue;
+                }
+                $result = $this->urlizeQuery($urlFields[$name], $matches[2]);
+            } else {
+                continue;
+            }
+
+            if (trim($result) !== '') {
+                $explodedText[$k] = $result;
+                $modified = true;
+            }
+        }
 
         if ($modified) {
             foreach ($explodedText as $k => $value) {

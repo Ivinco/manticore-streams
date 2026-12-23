@@ -79,6 +79,7 @@ Parameter | Description | Default
 `worker.maxQueryProcessingTime` | Value in seconds for measuring max query processing time. Allow to change pipieline scaling sensitivity. Less value - more quick, better - slowly  | `10`
 `worker.maxKafkaMessage` | Set max message size in bytes which Worker can handle and send to Kafka | `998000`
 `worker.skipExceededMessages` | Set exceeded message behaviour. Does we DON'T stop processing and exit if we get message bigger than max message size | `true`
+`worker.maxRamPercentage` | Share of the Worker memory limit that the JVM heap can use, in percent. The rest is left for non-heap memory | `65`
 `worker.resources` | Allow to specify Worker limits and requests | `{}`
 
 
